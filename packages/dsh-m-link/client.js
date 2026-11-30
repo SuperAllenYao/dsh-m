@@ -203,6 +203,43 @@ window.__ModuleLoader__.load({
 				background: "color-mix(in srgb, #30a46c 8%, transparent)",
 				fontSize: "12px",
 			},
+			// AC-25: top binding card (DD-11). Dot colour follows StatusDot's palette.
+			bindingCard: { display: "flex", alignItems: "flex-start", padding: "12px" },
+			bindingDot: (color) => ({ display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", background: color, marginRight: "8px", marginTop: "6px", flex: "0 0 auto" }),
+			bindingTitle: { fontSize: "13px" },
+			bindingBadge: { display: "inline-block", fontSize: "11px", padding: "1px 7px", borderRadius: "999px", border: "1px solid color-mix(in srgb, currentColor 20%, transparent)", marginLeft: "8px" },
+			// AC-26/27: neutral notice cards (DD-11). `warn` = rejected pairing attempt,
+			// `info` = upgrade migration note. Deliberately NOT the red `banner`:
+			// that one is reserved for errors the user must fix.
+			noticeCard: { borderRadius: "8px", padding: "10px 12px", fontSize: "12px", display: "flex", flexDirection: "column", gap: "6px" },
+			noticeWarn: {
+				border: "1px solid color-mix(in srgb, #f5a623 45%, transparent)",
+				background: "color-mix(in srgb, #f5a623 8%, transparent)",
+			},
+			noticeInfo: {
+				border: "1px solid color-mix(in srgb, currentColor 16%, transparent)",
+				background: "color-mix(in srgb, currentColor 4%, transparent)",
+			},
+			noticeTitle: { fontSize: "12.5px", fontWeight: 600 },
+			noticeActions: { display: "flex", gap: "8px" },
+			// AC-30/31: the address note under the deploy log and its expandable
+			// "更新对外地址" (DEC-22: expand + confirm, never a plain one-click button).
+			addrSummary: { cursor: "pointer", fontSize: "12px", opacity: 0.75 },
+			addrBody: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "8px" },
+			// AC-31 "恢复未完成": not dismissible — solid red box spelling out the
+			// snapshot directory and error code so the release stage can recover.
+			restoreFailedBox: {
+				marginTop: "8px",
+				padding: "10px 12px",
+				borderRadius: "8px",
+				border: "1px solid color-mix(in srgb, #e5484d 70%, transparent)",
+				background: "color-mix(in srgb, #e5484d 14%, transparent)",
+				fontSize: "12px",
+				display: "flex",
+				flexDirection: "column",
+				gap: "6px",
+			},
+			resultSubtitle: { fontSize: "12px", opacity: 0.72, marginTop: "2px" },
 			toast: {
 				position: "fixed",
 				right: "20px",
@@ -301,8 +338,12 @@ window.__ModuleLoader__.load({
 		}
 
 		function Button(props) {
-			const { children, onClick, variant, disabled, title } = props;
+			const { children, onClick, variant, disabled, title, ...rest } = props;
 			const base = variant === "primary" ? styles.buttonPrimary : variant === "danger" ? styles.buttonDanger : styles.button;
+			// Forward data-* attributes so tests / automation can address a specific
+			// button (e.g. 「知道了」, 「确认更新对外地址」).
+			const dataAttrs = {};
+			for (const key of Object.keys(rest)) if (key.startsWith("data-")) dataAttrs[key] = rest[key];
 			return h(
 				"button",
 				{
@@ -311,6 +352,7 @@ window.__ModuleLoader__.load({
 					disabled,
 					title,
 					style: disabled ? { ...base, ...styles.buttonDisabled } : base,
+					...dataAttrs,
 				},
 				children,
 			);
@@ -335,6 +377,140 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+ // AC-29/32/33/34 (DD-13, DEC-22): headline for the deploy result card.
+ // Reads `result.kind` ('fresh'|'join'|'upgrade'|'keep'), `localVersion`,
+ // `serverVersion`, `hosts` (post-finalize healthz.hosts, may be undefined when
+ // the probe failed → the "当前共 N 台" suffix is simply omitted) and
+ // `addressUpdate` (a successful update rewrites the headline). A result with no
+ // `kind` (older engine / abnormal path) falls back to the legacy wording.
+		function deployResultHeadline(result) {
+			if (result === undefined || result === null || typeof result !== "object") return "✅ 部署完成";
+			// "当前共 N 台 Mac 在线" comes from `result.hosts` (post-finalize healthz.hosts);
+			// when the probe failed it is undefined and the suffix is omitted.
+			const hostsSuffix = typeof result.hosts === "number" ? "当前共 " + String(result.hosts) + " 台 Mac 在线" : "";
+			const withHosts = (head, joiner) => head + (hostsSuffix === "" ? "" : joiner + hostsSuffix);
+			if (result.addressUpdate?.ok === true && result.addressUpdate.applied === true) return withHosts("✅ 对外地址已更新为 " + String(result.addressUpdate.to ?? result.publicHost ?? ""), " · ");
+			const kind = result.kind;
+			if (kind === "fresh") return withHosts("✅ 已部署新服务 v" + String(result.localVersion ?? ""), " · ");
+			if (kind === "join") return withHosts("✅ 已接入现有服务", " · ");
+			if (kind === "upgrade") return withHosts("✅ 已升级现有服务到 v" + String(result.localVersion ?? ""), " · ");
+			if (kind === "keep") return "✅ 保持不动 · 服务器版本 v" + String(result.serverVersion ?? "") + " 比本机新，本机直接接入";
+			return result.mode === "upgrade" ? "✅ 幂等升级完成" : "✅ 全新部署完成";
+		}
+
+ // AC-30 headline for the address note (prototype #deploy-addr wording). Reads
+ // `addressNote.input` / `addressNote.server`; falls back to the engine's
+ // `addressNote.text` only when either value is missing.
+	function addressNoteHeadline(note) {
+		const input = typeof note?.input === "string" ? note.input.trim() : "";
+		const server = typeof note?.server === "string" ? note.server.trim() : "";
+		if (input.length > 0 && server.length > 0) return "你填的地址是 " + input + "，服务器对外地址是 " + server + "（首次部署时设置）";
+		return String(note?.text ?? "");
+	}
+
+ // AC-34 subtitle (DEC-22, #deploy-fresh copy). Only `fresh` carries one.
+		function deployResultSubtitle(result) {
+			if (result?.kind === "fresh") return "一台服务器只运行一份中转服务，其它 Mac 直接接入即可";
+			return undefined;
+		}
+
+ // AC-26/27: title line for a notice card. Reads `status.notices[]` items:
+ // kind=rejected → "已拒绝一台其它手机的配对尝试" (+ name / platform, + count
+ // when > 1); kind=migration → "已按「一台 Mac 只归一台手机」整理配对设备".
+		function noticeTitle(notice) {
+			if (notice?.kind === "rejected") {
+				const who = typeof notice.name === "string" && notice.name.length > 0 ? notice.name : typeof notice.platform === "string" && notice.platform.length > 0 ? notice.platform : "";
+				const times = typeof notice.count === "number" && notice.count > 1 ? "（共 " + String(notice.count) + " 次）" : "";
+				return "⚠ " + (typeof notice.at === "number" ? formatClock(notice.at) + " " : "") + "已拒绝一台其它手机的配对尝试" + (who ? "（" + who + "）" : "") + times;
+			}
+			if (notice?.kind === "migration") return "已按「一台 Mac 只归一台手机」整理配对设备";
+			return undefined;
+		}
+
+ // AC-26 body: the rejected card explains the Mac is bound and points at
+ // "撤销" (not "移除") — reads `status.pairing.bound.name`.
+		function noticeRejectedBody(notice, bound) {
+			const boundName = typeof bound?.name === "string" && bound.name.length > 0 ? bound.name : "已绑定的手机";
+			return "这台 Mac 已绑定 " + boundName + "。如果是你想换手机，请先在下方点「撤销」。";
+		}
+
+ // AC-27 body: kept / revoked counts. The kept device's display name comes
+ // from `status.devices` ( IMP-2 keeps `keptDeviceId` as an id only); the
+ // revoked list are ids whose device records were already revoked, so they
+ // are counted, not named.
+		function noticeMigrationBody(notice, devices) {
+			const list = Array.isArray(devices) ? devices : [];
+			const kept = list.find((device) => device?.deviceId === notice?.keptDeviceId);
+			const keptName = typeof kept?.name === "string" && kept.name.length > 0 ? kept.name : "最近使用的那台";
+			const revokedCount = Array.isArray(notice?.revokedDeviceIds) ? notice.revokedDeviceIds.length : 0;
+			return "保留最近使用的「" + keptName + "」；另有 " + String(revokedCount) + " 台已失效，下次连接会收到「设备已被撤销」。";
+		}
+
+ // "HH:MM" for notice timestamps (the prototype shows "14:32").
+		function formatClock(timestamp) {
+			const date = new Date(timestamp);
+			if (Number.isNaN(date.getTime())) return "";
+			return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+		}
+
+ // AC-25: the top binding card. Reads `status.pairing.bound` (IMP-2: non-null
+ // only when exactly one active phone) — `connected` = that phone currently has
+ // a live link. Before the first `status` arrives nothing is rendered.
+		function BindingStatusCard(props) {
+			const { bound, loaded } = props;
+			if (loaded !== true) return null;
+			if (bound === null || bound === undefined) {
+				return h(
+					"div",
+					{ style: { ...styles.card, ...styles.bindingCard }, "data-dshm-binding": "unbound" },
+					h("span", { style: styles.bindingDot("#8b949e") }),
+					h("div", null, h("div", { style: styles.bindingTitle }, "未绑定手机"), h("div", { style: styles.sub }, "配对后，这台 Mac 只归那台手机所有；其它手机配对会被拒绝。")),
+				);
+			}
+			return h(
+				"div",
+				{ style: { ...styles.card, ...styles.bindingCard }, "data-dshm-binding": "bound" },
+				h("span", { style: styles.bindingDot(bound.connected === true ? "#30a46c" : "#8b949e") }),
+				h(
+					"div",
+					{ style: { minWidth: 0 } },
+					h(
+						"div",
+						{ style: styles.bindingTitle },
+						"已绑定：",
+						h("b", null, String(bound.name ?? "")),
+						h("span", { style: styles.bindingBadge, "data-dshm-binding-connected": bound.connected === true ? "1" : "0" }, bound.connected === true ? "在线" : "未连接"),
+					),
+					h("div", { style: styles.sub }, "这台 Mac 只归这台手机所有；其它手机配对会被拒绝。更换手机请先在下方点「撤销」。"),
+				),
+			);
+		}
+
+ // AC-26/27: one neutral card per `status.notices[]` entry. 「知道了」 calls
+ // the IMP-2 admin action `notices.ack` with the notice kind; the host removes
+ // that kind and returns the remaining list, which replaces local state so the
+ // card disappears without waiting for the next 5s poll.
+		function NoticeCards(props) {
+			const { notices, bound, devices, busy, onAck } = props;
+			const list = Array.isArray(notices) ? notices : [];
+			if (list.length === 0) return null;
+			return h(
+				"div",
+				{ style: { display: "flex", flexDirection: "column", gap: "10px" }, "data-dshm-notices": String(list.length) },
+				list.map((notice) => {
+					const kind = notice?.kind;
+					if (kind !== "rejected" && kind !== "migration") return null;
+					return h(
+						"div",
+						{ key: kind, style: { ...styles.noticeCard, ...(kind === "rejected" ? styles.noticeWarn : styles.noticeInfo) }, "data-dshm-notice": kind },
+						h("div", { style: styles.noticeTitle }, noticeTitle(notice)),
+						h("div", { style: styles.sub }, kind === "rejected" ? noticeRejectedBody(notice, bound) : noticeMigrationBody(notice, devices)),
+						h("div", { style: styles.noticeActions }, h(Button, { onClick: () => onAck(kind), disabled: busy, "data-dshm-notice-ack": kind }, "知道了")),
+					);
+				}),
+			);
+		}
+
 		function DeployStepList(props) {
 			const steps = Array.isArray(props.steps) ? props.steps : [];
 			if (steps.length === 0) return null;
@@ -342,11 +518,11 @@ window.__ModuleLoader__.load({
 				"div",
 				{ style: styles.stepList, "data-dshm-deploy-steps": "" },
 				steps.map((step) => {
-					const color = step.status === "ok" ? "#30a46c" : step.status === "failed" ? "#e5484d" : step.status === "running" ? "#f5a623" : "currentColor";
-					const symbol = step.status === "ok" ? "✓" : step.status === "failed" ? "✕" : step.status === "running" ? "…" : "○";
+					const color = step.status === "ok" ? "#30a46c" : step.status === "failed" ? "#e5484d" : step.status === "running" ? "#f5a623" : step.status === "skipped" ? "#8b949e" : "currentColor";
+					const symbol = step.status === "ok" ? "✓" : step.status === "failed" ? "✕" : step.status === "running" ? "…" : step.status === "skipped" ? "–" : "○";
 					return h(
 						"div",
-						{ key: step.id, style: styles.stepRow },
+						{ key: step.id, style: styles.stepRow, "data-dshm-deploy-step": step.id + ":" + String(step.status ?? "") },
 						h("span", { style: { ...styles.stepDotStyle, color } }, symbol),
 						h("span", { style: { fontWeight: step.status === "running" ? 600 : 400 } }, step.title),
 						step.detail === undefined ? null : h("span", { style: styles.sub }, step.detail),
@@ -368,6 +544,74 @@ window.__ModuleLoader__.load({
 					? h("div", { style: styles.sub }, "等待部署日志…")
 					: lines.map((line) => h("div", { key: String(line.seq), style: line.level === "error" ? styles.logError : line.level === "warn" ? styles.logWarn : styles.logLine }, line.text)),
 			);
+		}
+
+		// AC-30/31 (DD-12/DD-14, DEC-22): the address note under the deploy result.
+		// Reads `result.addressNote` ({input, server, text}) and renders its `text`
+		// as-is (IMP-3 already wrote the copy). Collapsed by default; expanding
+		// shows the consequences and a danger-styled 「确认更新对外地址」, which fires
+		// `onConfirmUpdate` → the whole deploy re-runs with `updateAddress: true`.
+		function AddressNoteBox(props) {
+		const { note, disabled, onConfirmUpdate } = props;
+		const [open, setOpen] = React.useState(false);
+		if (note === undefined || note === null || typeof note !== "object") return null;
+		return h(
+			"div",
+			{ style: { ...styles.noticeCard, ...styles.noticeInfo, marginTop: "8px" }, "data-dshm-address-note": String(note.server ?? "") },
+			// Prototype copy (#deploy-addr): 你填的地址是 <input>，服务器对外地址是 <server>（首次部署时设置）.
+			// Built from `addressNote.input` / `addressNote.server`; the engine's `text` is
+			// only the fallback when either field is missing.
+			h("div", { style: styles.noticeTitle }, "ℹ " + addressNoteHeadline(note)),
+			h("div", { style: styles.sub }, "已按现有地址接入，服务器上的服务没有改动。"),
+			h(
+				"details",
+				{ style: { marginTop: "4px" }, open, onToggle: (event) => setOpen(event.target.open === true) },
+				h("summary", { style: styles.addrSummary, "data-dshm-address-toggle": open ? "open" : "closed" }, "服务器地址确实变了？更新对外地址 ›"),
+				h(
+					"div",
+					{ style: styles.addrBody },
+					h("div", { style: styles.sub }, "会重新生成证书与密钥：所有手机需重新扫码服务器配置，其它 Mac 需更新配置后才能重连。"),
+					h(
+						"div",
+						{ style: { display: "flex", gap: "8px", justifyContent: "flex-end" } },
+						h(Button, { onClick: () => setOpen(false) }, "取消"),
+						h(Button, { variant: "danger", onClick: onConfirmUpdate, disabled, "data-dshm-address-confirm": "" }, "确认更新对外地址"),
+					),
+				),
+			),
+		);
+		}
+
+		//  AC-31 result states for `result.addressUpdate` (IMP-3):
+		//    ok+applied          → "对外地址已更新为 X" is the headline (deployResultHeadline);
+		//    ok+applied:false    → already up to date, nothing changed;
+		//    ok:false+restored   → failed, reason shown, original address verified usable;
+		//    ok:false+!restored  → 恢复未完成: not dismissible, snapshot dir + code spelled out.
+		function AddressUpdateResultBox(props) {
+		const { update } = props;
+		if (update === undefined || update === null || typeof update !== "object") return null;
+		if (update.ok === true && update.applied !== true) {
+			return h("div", { style: styles.hintList, "data-dshm-address-update": "unchanged" }, "对外地址已是 " + String(update.to ?? "") + "，无需更新。");
+		}
+		if (update.ok === true) return null;
+		if (update.restored === true) {
+			return h(
+				"div",
+				{ style: { ...styles.noticeCard, ...styles.noticeWarn, marginTop: "8px" }, "data-dshm-address-update": "restored" },
+				h("div", { style: styles.noticeTitle }, "⚠ 更新对外地址失败，已恢复原地址"),
+				h("div", { style: styles.sub }, String(update.reason ?? "未知原因")),
+				h("div", { style: styles.sub }, "原地址 " + String(update.from ?? "") + " 仍可用" + (update.originalAddressVerified === true ? "（已复核）" : "") + "。"),
+			);
+		}
+		return h(
+			"div",
+			{ style: styles.restoreFailedBox, role: "alert", "data-dshm-address-update": "restore-failed" },
+			h("div", { style: { fontWeight: 600 } }, "⛔ 恢复未完成：服务器可能停在部分新、部分旧的状态"),
+			h("div", null, String(update.text ?? "")),
+			h("div", { style: styles.mono }, "错误码：" + String(update.reason ?? "")),
+			h("div", { style: styles.mono }, "快照目录：" + String(update.snapshotDir ?? "")),
+			h("div", { style: styles.sub }, "请按快照人工恢复；本提示不会自动关闭。"),
+		);
 		}
 
 		function RemoteRelayCard() {
@@ -392,6 +636,9 @@ window.__ModuleLoader__.load({
 			const [busy, setBusy] = React.useState(false);
 			const [activation, setActivation] = React.useState(undefined);
 			const [activating, setActivating] = React.useState(false);
+			// AC-31: "更新对外地址" is collapsed by default (DEC-22); the confirmed
+			// re-run passes `updateAddress: true` to deploy.start (IMP-3 input flag).
+			const [addrOpen, setAddrOpen] = React.useState(false);
 			const cursorRef = React.useRef(0);
 
 			const loadEnv = React.useCallback(async () => {
@@ -464,13 +711,18 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const startDeploy = async () => {
-				setError(undefined);
-				setLogs([]);
-				setStatus(undefined);
-				setQr(undefined);
-				setActivation(undefined);
-				cursorRef.current = 0;
+		// `options.updateAddress === true` is the AC-31 path: same form values and
+		// progress log, plus the `updateAddress` input flag so IMP-3 re-inits the
+		// server's public address (snapshot + restore on failure).
+		const startDeploy = async (options) => {
+			const withAddressUpdate = options?.updateAddress === true;
+			setError(undefined);
+			setLogs([]);
+			setStatus(undefined);
+			setQr(undefined);
+			setActivation(undefined);
+			setAddrOpen(false);
+			cursorRef.current = 0;
 				if (host.trim().length === 0) {
 					setError("请填写服务器地址（IP 或域名）");
 					return;
@@ -495,6 +747,7 @@ window.__ModuleLoader__.load({
 						...(bridgeRange.trim() === "" ? {} : { bridgeRange: bridgeRange.trim() }),
 						installDir: installDir.trim() || "/usr/local/bin",
 						forceReinstall,
+						...(withAddressUpdate ? { updateAddress: true } : {}),
 					};
 					const data = await deployAdmin("start", { input });
  // Secrets must not linger in UI state once the host accepted them.
@@ -560,7 +813,7 @@ window.__ModuleLoader__.load({
 						{ style: styles.sub },
 						currentTunnel?.configured === true
 							? "已部署 · " + String(currentTunnel.controlOrigin ?? "") + (env?.runtimeTunnel?.state ? " · 运行时隧道 " + String(env.runtimeTunnel.state) : "")
-							: "未部署（可选：让手机在蜂窝网络下经自建服务器连接）",
+							: "一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
 					),
 				),
 				sshMissing ? h("div", { style: styles.banner }, "本机缺少 ssh / scp / ssh-keyscan，无法部署。macOS 自带 OpenSSH，请检查 PATH。") : null,
@@ -572,7 +825,7 @@ window.__ModuleLoader__.load({
 							{ style: styles.hintList },
 							"当前服务器：" + String(currentTunnel.controlOrigin ?? "—") + " · pin " + String(currentTunnel.pin ?? "").slice(0, 16) + "…",
 							currentTunnel.deployedAt ? "（部署于 " + relativeTime(Date.parse(currentTunnel.deployedAt)) + "）" : "",
-							" · 重新部署会做幂等升级（保留证书 / secret / state）。",
+							" · 一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
 						)
 					: null,
 				h(
@@ -646,10 +899,13 @@ window.__ModuleLoader__.load({
 				h(
 					"div",
 					{ style: { display: "flex", gap: "8px", marginTop: "10px", flexWrap: "wrap" } },
-					h(Button, { variant: "primary", onClick: startDeploy, disabled: busy || active }, busy || active ? "部署中…" : done || currentTunnel?.configured === true ? "重新部署 / 升级" : "开始部署"),
+					h(Button, { variant: "primary", onClick: () => startDeploy(), disabled: busy || active }, busy || active ? "部署中…" : done || currentTunnel?.configured === true ? "重新部署 / 升级" : "开始部署"),
 					active ? h(Button, { onClick: cancelDeploy }, "取消") : null,
 					env?.busy === true ? h("span", { style: styles.sub }, "（另一个部署正在进行）") : null,
 				),
+				// AC-30/31: the address note sits right under the deploy button, before
+				// the step log (prototype dDeployPage: form card → addrNote → log → result).
+				done && result !== undefined ? h(AddressNoteBox, { note: result.addressNote, disabled: busy || active, onConfirmUpdate: () => startDeploy({ updateAddress: true }) }) : null,
 				h(DeployStepList, { steps: status?.steps }),
 				status?.prompt?.kind === "host-fingerprint"
 					? h(
@@ -667,11 +923,14 @@ window.__ModuleLoader__.load({
 						)
 					: null,
 				logs.length > 0 || active ? h(DeployLog, { lines: logs }) : null,
+				done && result !== undefined ? h(AddressUpdateResultBox, { update: result.addressUpdate }) : null,
 				done && result !== undefined
 					? h(
 							"div",
-							{ style: styles.successBox, "data-dshm-deploy-result": String(result.mode ?? "") },
-							h("div", { style: { fontWeight: 600 } }, result.mode === "upgrade" ? "✅ 幂等升级完成" : "✅ 全新部署完成"),
+						{ style: styles.successBox, "data-dshm-deploy-result": String(result.kind ?? result.mode ?? "") },
+						h("div", { style: { fontWeight: 600 } }, deployResultHeadline(result)),
+						result.kind === "upgrade" && result.serverVersion ? h("div", { style: { ...styles.mono, marginTop: "4px" }, "data-dshm-deploy-upgrade-from": String(result.serverVersion) }, "原版本：v" + String(result.serverVersion)) : null,
+						deployResultSubtitle(result) === undefined ? null : h("div", { style: styles.resultSubtitle }, deployResultSubtitle(result)),
 							h("div", { style: { ...styles.mono, marginTop: "4px" } }, "控制地址：" + String(result.controlOrigin ?? "")),
 							h("div", { style: styles.mono }, "证书 pin：" + String(result.pin ?? "")),
 							h(
@@ -931,7 +1190,21 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const rotateLeaf = async () => {
+			// AC-26/27 「知道了」: admin `notices.ack` { kind } (IMP-2) removes that notice
+		// kind on the host; the returned list replaces local state immediately.
+		const ackNotice = async (kind) => {
+			if (kind !== "rejected" && kind !== "migration") return;
+			setBusy(true);
+			try {
+				const data = await admin("notices.ack", { kind });
+				setStatus((current) => (current === undefined ? current : { ...current, notices: Array.isArray(data?.notices) ? data.notices : [] }));
+			} catch (caught) {
+				setError(String(caught?.message ?? caught));
+			} finally {
+				setBusy(false);
+			}
+		};
+		const rotateLeaf = async () => {
 				if (!window.confirm("用同一 CA 重签叶证书？已配对设备无需重新扫码。")) return;
 				setBusy(true);
 				try {
@@ -1012,7 +1285,7 @@ window.__ModuleLoader__.load({
 							: "插件尚未就绪：修复下方问题后重新打开本页。",
 					),
 				),
-				error !== undefined
+				h(BindingStatusCard, { bound: status?.pairing?.bound, loaded: status !== undefined }),				h(NoticeCards, { notices: status?.notices, bound: status?.pairing?.bound, devices, busy, onAck: ackNotice }),				error !== undefined
 					? h("div", { style: styles.banner }, "无法读取插件状态：" + error)
 					: null,
 				contract !== undefined && contract?.ok === false
