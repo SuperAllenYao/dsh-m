@@ -126,6 +126,8 @@ final class WorkspaceImageClient {
     /// Same origin ordering policy as the existing exact-fetch routes: the
     /// persisted origin first, one reachable alternate second, and the LAN
     /// alternate skipped on the cellular/relay path.
+    /// 多 Mac（DD-04）：`link.credentials` 就是**绑定档案**的凭据——切换 Mac 即重绑，图片永远从当前
+    /// 档案的 Mac 取，不需要按档案传参。
     private func fetchOrigins() -> [URL] {
         guard let credentials = link.credentials else { return [] }
         return LinkService.exactFetchOriginCandidates(

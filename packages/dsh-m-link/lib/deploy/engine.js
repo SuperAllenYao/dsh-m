@@ -574,7 +574,7 @@ export class DeployEngine {
     } catch {
       run.snapshotBefore = { units: [], ports: [], etc: [], root: [] };
     }
-    this.setStep(run, 'discover', 'ok', '架构 linux-' + String(run.facts.unameM) + (run.plan?.arch ? '' : ''));
+    this.setStep(run, 'discover', 'ok', this.discoverStepDetail(run.facts));
     return run.facts;
   }
 
@@ -614,7 +614,7 @@ export class DeployEngine {
     if (existing?.installed !== true) return '未发现中转服务 → 全新部署';
     const state = existing.active ? '运行中' : '未运行';
     const version = typeof existing.version === 'string' ? 'v' + existing.version : '版本未知';
-    const online = typeof existing.health?.hosts === 'number' ? ' · 已接入 ' + String(existing.health.hosts) + ' 台 Mac' : '';
+    const online = typeof existing.health?.hosts === 'number' ? '· 已接入 ' + String(existing.health.hosts) + ' 台 Mac' : '';
     return '发现现有中转服务 ' + version + '（' + state + '）' + online;
   }
 
@@ -633,14 +633,31 @@ export class DeployEngine {
   }
 
   /**
-   * Step-list detail for the plan step (shown next to the step title).
-   * 调用方：stepPlan；真值：plan.kind / plan.controlPort / assessment 版本。
+   * Step-list detail for the plan step — the exact sentences of the
+   * #deploy-fresh / #deploy-join / #deploy-upgrade / #deploy-newer renders.
+   * 调用方：stepPlan；真值：plan.kind / plan.controlPort / assessment 版本 / plan.addressUpdate。
+   * @param {any} plan @param {any} assessment
    */
   planStepDetail(plan, assessment) {
+    if (plan.addressUpdate?.pending === true) {
+      return '更新对外地址 ' + String(plan.addressUpdate.from ?? '') + ' → ' + String(plan.addressUpdate.to) + '（重新生成证书与 secret，relay 会重启）';
+    }
     if (plan.kind === 'fresh') return '全新部署 · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
-    if (plan.kind === 'upgrade') return '升级到 v' + String(assessment.localVersion) + '（会重启）';
-    if (plan.kind === 'keep') return '服务器 v' + String(assessment.serverVersion) + ' 更新 · 保持不动';
-    return '直接接入 · 服务器不改动';
+    if (plan.kind === 'upgrade') return '本机 v' + String(assessment.localVersion) + ' 较新 → 升级服务器（服务会重启，已接入的 Mac 会短暂重连）';
+    if (plan.kind === 'keep') return '服务器版本更新，保持不动 · 本机直接接入';
+    return '本机直接接入现有服务，不改动服务器';
+  }
+
+  /**
+   * Step-list detail for the discover step (#deploy-* renders): the existing
+   * relay line when one is installed, the arch line on a fresh server.
+   * 调用方：stepDiscover；真值：facts.existingRelay（installed / version / health.hosts）与 facts.unameM。
+   * @param {any} facts
+   */
+  discoverStepDetail(facts) {
+    const existing = facts?.existingRelay;
+    if (existing?.installed !== true) return '架构 linux-' + String(facts?.unameM ?? '');
+    return this.describeDiscoveredRelay(existing);
   }
 
  /** @param {DeployRun} run @param {any} plan
@@ -1035,24 +1052,26 @@ export class DeployEngine {
   }
 
   /**
-   * Finalize step detail (one line, matches #deploy-* copy).
-   * 调用方：stepFinalize；真值：plan.kind / plan.localVersion / plan.publicHost、finalize 后采样的 result.hosts（healthz.hosts）。
+   * Finalize step detail — the exact #deploy-* sentence; the online count is
+   * deliberately NOT appended here (the render puts it on the result row).
+   * 调用方：stepFinalize；真值：plan.kind / plan.localVersion / plan.publicHost。
    */
   finalizeStepDetail(run, plan) {
-    const hosts = typeof run.result?.hosts === 'number' ? ' · 当前共 ' + String(run.result.hosts) + ' 台 Mac 在线' : '';
-    if (plan.addressUpdate?.pending === true) return '对外地址已更新为 ' + String(plan.publicHost) + hosts;
-    if (plan.kind === 'fresh') return '已部署新服务 v' + String(plan.localVersion ?? '') + hosts;
-    if (plan.kind === 'upgrade') return '已升级现有服务到 v' + String(plan.localVersion ?? '') + hosts;
-    if (plan.kind === 'keep') return '已接入现有服务 · 服务器版本更新，未改动' + hosts;
-    return '已接入现有服务 · 服务器零改动' + hosts;
+    if (plan.addressUpdate?.pending === true) return '对外地址已更新为 ' + String(plan.publicHost);
+    if (plan.kind === 'fresh') return '已部署新服务 v' + String(plan.localVersion ?? '');
+    if (plan.kind === 'upgrade') return '已升级现有服务到 v' + String(plan.localVersion ?? '');
+    if (plan.kind === 'keep') return '已接入现有服务 · 服务器版本更新，未改动';
+    return '已接入现有服务 · 服务器零改动';
   }
 
   /**
-   * Finalize log line (same text as the step detail; IMP-5 renders either).
-   * 调用方：stepFinalize；真值：同 finalizeStepDetail。
+   * Finalize log line: the step sentence plus the post-join online count
+   * (the count lives in the log stream, not in the step row).
+   * 调用方：stepFinalize 日志；真值：同 finalizeStepDetail + finalize 后采样的 result.hosts（healthz.hosts）。
    */
   finalizeLogLine(run, plan) {
-    return this.finalizeStepDetail(run, plan);
+    const hosts = typeof run.result?.hosts === 'number' ? ' · 当前共 ' + String(run.result.hosts) + ' 台 Mac 在线' : '';
+    return this.finalizeStepDetail(run, plan) + hosts;
   }
 
   /**

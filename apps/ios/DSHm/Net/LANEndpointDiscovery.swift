@@ -24,8 +24,12 @@ enum LANEndpointDiscovery {
 
  /// 发现预算内尽量完成一次 `browse -> /health -> deviceEndpoints`。
  ///
+ /// 多 Mac（DD-03/04）：发现永远按**一份**档案的 hostId 进行——当前连接的自愈传绑定档案的凭据，
+ /// 非当前 Mac 的探测（`MacHealthProbe`）传被探测档案的凭据；同一局域网有多台 Mac 广播时只取 hostId
+ /// 精确匹配的那台，不存在「只有一台」的假设。
+ ///
  /// - Parameters:
- /// - hostId: 已配对 Mac 的 hostId（旧凭据可能为 nil）。
+ /// - hostId: 该档案的 hostId（旧凭据可能为 nil）。
  /// - leafPin: 与正式连接一致的证书 pin（严格校验，不做 TOFU）。
  /// - budget: 总预算（调用方来自 `EndpointHealing.discoveryBudget`）。
     static func discover(
