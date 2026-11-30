@@ -6,9 +6,10 @@ DSH-m 通过自托管、TLS 证书钉扎的桥接，把 iPhone App **DSH-m** 连
 
 ## 状态
 
-当前版本 **v2.25.0**（2026-11-27）。已交付的能力：
+当前版本 **v2.26.0**（2026-11-30）。已交付的能力：
 
-- **本轮（v2.25.0）**：手机上可以直接查看文件与图片——点工具行文件名、变更列表里的路径或正文里的文件链接，底部面板打开带行号、只读的文件内容，长文件自动分页、末尾显示总行数，长行可左右滑动看行尾；点图片全屏预览原图，捏合/双击缩放、缩小自动回弹、左右滑动切换同组图片并显示第几张；子代理与后台任务列表按创建时间倒序；消息里的图片不再显示「图片加载失败」。
+- **本轮（v2.26.0）**：会话历史不再「只显示最新几条」——点开推送通知进入会话、或手机锁屏很久再解锁回到会话时，更早的消息会自动补全，顶部有加载进度；断线重连后在作答面板提交不再报错（审批同样适用）；手机刚从长时间锁屏恢复时打开会话不再闪现「连接未就绪」，改为加载中并自动接续。
+- **上一轮（v2.25.0）**：手机上可以直接查看文件与图片——点工具行文件名、变更列表里的路径或正文里的文件链接，底部面板打开带行号、只读的文件内容，长文件自动分页、末尾显示总行数，长行可左右滑动看行尾；点图片全屏预览原图，捏合/双击缩放、缩小自动回弹、左右滑动切换同组图片并显示第几张；子代理与后台任务列表按创建时间倒序；消息里的图片不再显示「图片加载失败」。
 - **上一轮（v2.24.1）**：旧版桌面端上手机打开会话历史会失败的问题修复——插件会自动改用旧接口适配，手机端无需重新配对，也不需要升级 App，看历史不再偶发失败。
 - **上一轮（v2.24.0）**：桌面端升级到 0.2.2 后，手机端查看历史会话与翻页改用桌面端的新接口，加载更稳；桌面端若退回旧版本，插件会自动回退到旧接口，手机端无需重新配对或升级。会话详情页的 Markdown 表格恢复列对齐显示，单元格不再挤成一行文字，表格比屏幕宽时可在表格内左右滑动查看。
 - **v2.23.0**：手机与 Mac 两端一键导出网络日志——手机在设置页「网络日志」段导出并直接分享，Mac 在「DSH-m 手机连接 › 本地数据」卡片下载；连接、切网、重连过程自动记录（无需开关），手机保留最近 72 小时、上限 20MB，Mac 导出完整审计日志；重连超过 2 秒或多个候选全部失败时自动保留前后各 60 秒的异常快照 7 天；同一次连接在两端使用同一标识，便于跨端对账；修复 Mac 端推送服务连接超时时导致桌面端整体退出的问题。
@@ -87,9 +88,11 @@ DSH-m connects the iOS app **DSH-m** to your Mac's DSH desktop through a self-ho
 
 ## Status
 
-Current version **v2.24.1** (2026-11-11). What ships today:
+Current version **v2.26.0** (2026-11-30). What ships today:
 
-- **This release**: opening session history no longer fails when the desktop app is on an older version — the plugin adapts to the earlier interface automatically, so no re-pairing or app update is needed.
+- **This release (v2.26.0)**: session history no longer gets stuck showing only the latest few messages — when you open a session from a push notification or come back after a long lock, earlier messages are filled back in automatically with a progress bar; submitting an answer after a reconnect no longer fails (approvals too); opening a session right as the phone wakes no longer flashes a "connection not ready" error and instead keeps loading and continues on its own.
+- **v2.25.0**: read files and preview images on your phone — tap a file name to open it read-only with line numbers and paged loading, tap an image for full-screen zoom and swipe; subagent and background-task lists are newest first; images in messages load reliably.
+- **v2.24.1**: opening session history no longer fails when the desktop app is on an older version — the plugin adapts to the earlier interface automatically, so no re-pairing or app update is needed.
 - **v2.22.5**: subagent sessions never produce notifications — a subagent finishing, waiting for approval or asking a question no longer interrupts the notification center or the lock screen; opening a session from a lock-screen notification shows its chosen model right away; corrects the wrong "subagent notification opens the subagent detail" claim in the v2.22.4 notes.
 - **v2.22.4**: the chosen model now loads automatically when opening a session from a notification; background silent push is allowed again so background/locked refreshes arrive sooner; the system local-network service declaration is in place for same-Wi-Fi Mac discovery.
 - **v2.22.3**: no more false LAN attempts when the phone and the Mac are not on the same Wi-Fi — the app uses the relay instead, fixing Wi-Fi "cannot connect" and repeated reconnect loops; opening a session from a lock-screen notification now reliably fills in the history; switching between Wi-Fi and 5G recovers in about a second.
