@@ -276,6 +276,12 @@ struct FileChangesSummaryCache {
 
     var defaults: UserDefaults = .standard
     var maxEntries = FileChangesSummaryCache.defaultMaxEntries
+    /// 按档案分区（DD-05 / BASIS-07）：摘要里只有 sessionId、没有 Mac 维度，两台 Mac 的同号会话会串；
+    /// 有档案时读写 `<档案 uuid>.` 前缀键（解绑按前缀清），nil 沿用旧键。键的拼法与列表折叠状态同一处。
+    var profileId: UUID? = nil
+
+    /// 当前实际读写的键。
+    var storageKey: String { WorkspaceViewModel.scopedDefaultsKey(Self.defaultsKey, profileId: profileId) }
 
  /// 该会话已缓存的 exact 摘要（seq → summary）。命中即可直接显示精确数字。
     func load(sessionId: String) -> [Int: ChangesSummaryValue] {
@@ -302,13 +308,13 @@ struct FileChangesSummaryCache {
     }
 
     private func entries() -> [Entry] {
-        guard let data = defaults.data(forKey: Self.defaultsKey) else { return [] }
+        guard let data = defaults.data(forKey: storageKey) else { return [] }
         return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
     }
 
     private func persist(_ entries: [Entry]) {
         guard let data = try? JSONEncoder().encode(entries) else { return }
-        defaults.set(data, forKey: Self.defaultsKey)
+        defaults.set(data, forKey: storageKey)
     }
 }
 
@@ -430,7 +436,7 @@ final class SessionViewModel: ObservableObject {
     var fileChangeUnavailableSeqs: Set<Int> { fileChangeFetch.terminalSeqs }
  /// #2: 成功取到的 exact summary 的磁盘缓存（Host 进程内存释放后仍显示精确数字）。
  /// 单测可替换成独立 UserDefaults suite，避免污染标准域。
-    var fileChangesSummaryCache = FileChangesSummaryCache()
+    var fileChangesSummaryCache = FileChangesSummaryCache(profileId: CacheIO.currentProfileId())
  /// 懒加载的「本会话」磁盘缓存镜像；一旦载入就不再每次渲染读 UserDefaults。
     private var loadedFileChangesSummaryCache: [Int: ChangesSummaryValue]?
 

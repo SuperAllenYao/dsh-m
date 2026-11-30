@@ -888,15 +888,24 @@ struct SessionDetailView: View {
 
  // title only — the host · 运行中/空闲 subtitle row below the
  // title was removed by requirement (no small second line in the header).
-            Text(viewModel.title?.isEmpty == false ? (viewModel.title ?? "") : L10n.t("会话"))
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.Palette.textPrimary)
-                .lineLimit(1)
-                .accessibilityIdentifier("session-title")
- // E2E hook (env-gated, no visible/product behavior): lets the
- // push deep-link test prove which session the notification
- // opened. Empty for normal users; VoiceOver reads the title.
-                .accessibilityValue(e2eSessionIdValue)
+            // 多 Mac（AC-13 / DEC-20，稿 #detail）：标题下加一行当前 Mac 名（读 `controller.displayName(for: current)`），
+            // 看得出这个会话属于哪台 Mac；原来的 host / 运行态副标题仍不放回来。
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.title?.isEmpty == false ? (viewModel.title ?? "") : L10n.t("会话"))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("session-title")
+                    .accessibilityValue(e2eSessionIdValue)
+                if let current = app.macController.current {
+                    Text(app.macController.displayName(for: current))
+                        .font(Theme.Typography.label)
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityIdentifier("detail-mac-name")
+                }
+            }
             Spacer(minLength: Theme.Spacing.xs)
  // 右上角常显会话状态图标（A 线性，纯展示不可点）。
  // 等待审批/作答的处理入口保留在底部面板与折叠输入条（BlockedComposerBar）。

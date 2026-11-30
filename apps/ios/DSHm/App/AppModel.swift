@@ -241,6 +241,9 @@ final class AppModel: ObservableObject {
  // Debug-only E2E injection: save `DSHM_E2E_RELAY_CONFIG` before the pairing
  // UI reads the stored remote-server config. Absent from Release builds.
         E2EScaffolding.applyLaunchEnvironment()
+ // IMP-7 debug-only screenshot seeding (`-DSHM_DEBUG_PROFILES`): must run before
+ // `macController.bootstrap()` so the fake profiles are the ones bootstrapped. No-op without the flag.
+        DebugProfileSeed.applyLaunchEnvironment()
  // E2E: keep the screen awake while a UI test drives the app (push deep-link
  // tests otherwise race the auto-lock and tap a lock-screen notification).
         if ProcessInfo.processInfo.environment["DSHM_E2E"] == "1" {
