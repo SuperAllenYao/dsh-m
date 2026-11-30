@@ -1664,11 +1664,11 @@ final class LinkService: ObservableObject {
  // Spec §3.8: base 500ms, factor 2, cap 10s, 50% jitter.
             : Self.reconnectDelayMs(attempt: attemptNumber, randomUnit: Double.random(in: 0...1))
  // netlog T-02：`reconnect.scheduled`（退避调度：第几次/等待时长/是否启动窗口）。
-        record("reconnect.scheduled", [
-            "attempt": attemptNumber,
-            "delayMs": Int(delayMs * 1000),
-            "bootWindow": bootWindow,
-        ])
+        record("reconnect.scheduled", Self.reconnectScheduledFields(
+            attempt: attemptNumber,
+            delayMs: delayMs,
+            bootWindow: bootWindow
+        ))
         phase = .reconnecting(attempt: attemptNumber)
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayMs * 1_000_000))
@@ -2966,25 +2966,16 @@ final class LinkService: ObservableObject {
                 if authMode == "ticket", let current = auth.ticket {
                     consumedTickets.insert(current)
                 }
-                applyP1Welcome(
+                if let subscribeError = adoptP1WelcomeState(
                     welcome,
+                    channel: channel,
+                    reopenEvents: plan.reopenEvents,
                     usedTickets: Array(consumedTickets),
                     rejectedTicket: rejectedTicket
-                )
-                adoptP1WelcomeBasics(welcome)
-                if plan.reopenEvents {
- // reset/fresh (or replay without live streams): the old
- // `$events` subscription is gone with the old epoch.
-                    eventsStream = nil
-                    pendingApprovals.removeAll()
-                    pendingUserQuestions.removeAll()
-                    do {
-                        try openEventsAndWaitReadyP1(channel: channel)
-                    } catch {
-                        p1Resume.discard()
-                        teardownP1Channel()
-                        return .failed(NetworkErrorInterpreter.message(for: error))
-                    }
+                ) {
+                    p1Resume.discard()
+                    teardownP1Channel()
+                    return .failed(NetworkErrorInterpreter.message(for: subscribeError))
                 }
                 P1ResumeMetrics.record(plan: plan, welcome: welcome, recoverMs: recoverMs)
  // link-perf L3a：压缩协商结果取证（linkDebug；与插件侧
@@ -3159,13 +3150,53 @@ final class LinkService: ObservableObject {
         }
     }
 
- /// `welcome` bookkeeping that is needed on both handshake branches: replay
- /// keeps the `$events` subscription, reset/fresh re-opens it, but the device
- /// id and the pending ready timeout are common.
-    private func adoptP1WelcomeBasics(_ welcome: P1Welcome) {
-        clientId = welcome.deviceId
+ /// `welcome` bookkeeping that is needed on both handshake branches: the
+ /// pending ready timeout is common; the `$events` identity is only re-seeded
+ /// on the branch that re-opens `$events`.
+    private func adoptP1WelcomeBasics(_ welcome: P1Welcome, reopeningEvents: Bool) {
+ // DEF-010: `clientId` is the `$events` identity once the ready frame
+ // confirmed it. A silent resume keeps that subscription (no new ready frame
+ // arrives), so it must keep the confirmed id as well — submitting with the
+ // device id makes the Host reject every `$events/result` ("Remote event
+ // result identifies no active event stream") until the next full reconnect.
+ // A branch that re-opens `$events` re-seeds in `openEventsAndWaitReadyP1`.
+        if reopeningEvents {
+            clientId = welcome.deviceId
+        }
         readyTimeoutTask?.cancel()
         readyTimeoutTask = nil
+    }
+
+    /// Welcome bookkeeping shared by every successful P1 handshake: ticket
+    /// rotation, the `$events` identity, and — when the resume plan dropped the
+    /// old subscription — a fresh `$events` subscription. Returns the subscribe
+    /// error when that re-subscription fails (the caller tears the channel
+    /// down); nil on success.
+    ///
+    /// Internal (not `private`) so unit tests can drive one handshake without a
+    /// network: the silent-resume branch keeps the retained `$events`
+    /// subscription, and its identity must survive the handshake.
+    func adoptP1WelcomeState(
+        _ welcome: P1Welcome,
+        channel: P1Channel,
+        reopenEvents: Bool,
+        usedTickets: [String],
+        rejectedTicket: String?
+    ) -> Error? {
+        applyP1Welcome(welcome, usedTickets: usedTickets, rejectedTicket: rejectedTicket)
+        adoptP1WelcomeBasics(welcome, reopeningEvents: reopenEvents)
+  // reset/fresh (or replay without live streams): the old
+  // `$events` subscription is gone with the old epoch.
+        guard reopenEvents else { return nil }
+        eventsStream = nil
+        pendingApprovals.removeAll()
+        pendingUserQuestions.removeAll()
+        do {
+            try openEventsAndWaitReadyP1(channel: channel)
+            return nil
+        } catch {
+            return error
+        }
     }
 
  /// 当前连接上真正生效的 `$events` clientId（必须来自本连接的 ready 帧）。
@@ -3897,6 +3928,15 @@ extension LinkService {
         let base = min(10_000.0, 500.0 * pow(2.0, Double(max(0, attempt - 1))))
         let unit = min(1, max(0, randomUnit))
         return base / 2 + unit * (base / 2)
+    }
+
+    /// Fields of the netlog `reconnect.scheduled` record (unit-tested).
+    nonisolated static func reconnectScheduledFields(
+        attempt: Int,
+        delayMs: Double,
+        bootWindow: Bool
+    ) -> [String: Any] {
+        ["attempt": attempt, "delayMs": Int(delayMs), "bootWindow": bootWindow]
     }
 
  /// "桌面端还在启动"：这一轮所有候选都是服务端未就绪类失败（插件未就绪 / 网关 5xx /
