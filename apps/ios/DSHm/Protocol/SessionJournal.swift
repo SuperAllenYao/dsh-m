@@ -168,6 +168,13 @@ final class SessionJournal {
         let previous = events
         var preserved: [SessionEvent] = []
         var droppedPrefixWhilePreserving = false
+ // DEF-010: the snapshot window can also start *past* the loaded history (the
+ // session advanced by more than one first window while the app was away).
+ // Every loaded event is then dropped below — possibly including the session's
+ // first event — although it is still on the Host. The terminal "reached
+ // oldest" state described the old window: it must not pin `hasMoreOlder` to
+ // false for the rest of this journal's lifetime.
+        var discardedLoadedHistory = false
         if let snapshotOldest = deduped.first?.seq {
             let older = previous.filter { $0.seq < snapshotOldest }
             if !older.isEmpty, let last = older.last, last.seq + 1 == snapshotOldest {
@@ -178,6 +185,8 @@ final class SessionJournal {
  // paging, which only walks further back from the front.
                 preserved = Self.contiguousSuffix(of: older)
                 droppedPrefixWhilePreserving = preserved.count < older.count
+            } else if !older.isEmpty {
+                discardedLoadedHistory = true
             }
         }
         header = snapshot.header
@@ -197,7 +206,7 @@ final class SessionJournal {
         if preserved.isEmpty {
             hasMoreOlderFlag = snapshot.hasMore ?? false
         }
-        if droppedPrefixWhilePreserving {
+        if droppedPrefixWhilePreserving || discardedLoadedHistory {
  // The discarded prefix must be pulled again (a hole can only be refilled
  // from the outside in, never from the current front).
             markOlderHistoryUnloaded()
@@ -461,13 +470,20 @@ final class SessionJournal {
         return dropped
     }
 
- /// Repair hook: the loaded front is no longer usable (a hole was discarded), so
- /// older history has to be pulled again. Clears the sticky terminal state — the
- /// window no longer contains the first event.
+ /// Repair hook: the loaded front is no longer usable (a hole or a whole
+ /// prefix was discarded), so older history has to be pulled again. Clears the
+ /// sticky terminal state — the window no longer contains the first event.
     func markOlderHistoryUnloaded() {
         hasReachedOldest = false
         hasMoreOlderFlag = true
+        olderHistoryUnloadCount += 1
     }
+
+ /// DEF-010: bumped whenever loaded older history left the window
+ /// (`markOlderHistoryUnloaded`). A history fill that completed on the previous
+ /// window describes a window that no longer exists; the view model compares
+ /// this counter against the one it saw at completion and starts over.
+    private(set) var olderHistoryUnloadCount = 0
 
  /// Longest gap-free suffix of an ascending event list.
     static func contiguousSuffix(of ascending: [SessionEvent]) -> [SessionEvent] {

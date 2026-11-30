@@ -482,6 +482,10 @@ final class SessionViewModel: ObservableObject {
     private var historyFillTask: Task<Void, Never>?
     private var historyFillStartedAt: Date?
     private var historyFillCompletedAt: Date?
+ /// DEF-010: `journal.olderHistoryUnloadCount` as of the last completion. A
+ /// window rebuild that discarded loaded history moves the journal's counter,
+ /// which voids the completion (the window that was filled is gone).
+    private var historyFillCompletedUnloadCount = 0
     private var historyFillPages = 0
  /// L3e：详情加载时间线（AC-05/AC-06 取证，只记录不设门）。
     private(set) var historyLoadTimeline = HistoryLoadTimeline()
@@ -1451,6 +1455,17 @@ final class SessionViewModel: ObservableObject {
  // P0: the open succeeded; retire any pending deferred-open wait.
             clearDeferredStreamOpen()
         } catch {
+ // DEF-010: a silent resume keeps `phase == .connected` for ~1s while no
+ // transport is usable, and re-publishes `.connected` once the resume
+ // completes. That transient state must not surface as a hard error (the
+ // notification-tap entry lands exactly here): wait for the phase like a
+ // cold open does, bounded by the same deferred-open deadline.
+            if link.phase.isConnected, let linkError = error as? LinkError, case .notConnected = linkError {
+                armDeferredStreamOpen()
+                isLoading = rows.isEmpty
+                streamErrorText = nil
+                return
+            }
             clearDeferredStreamOpen()
             streamErrorText = NetworkErrorInterpreter.message(for: error)
             isLoading = false
@@ -1603,6 +1618,14 @@ final class SessionViewModel: ObservableObject {
  /// Starts the automatic fill when the prerequisites are met. Safe to call from
  /// every trigger (start / cache restore / snapshot / reconnect): idempotent.
     func startHistoryFillIfPossible() {
+ // DEF-010: loaded history was discarded after this fill completed (a
+ // non-adjacent snapshot or a hole repair). `.completed` then describes a
+ // window that no longer exists: void it and pull the dropped history again.
+ // The progress tracker restarts with the new window as well.
+        if historyFillState == .completed, historyFillCompletedUnloadCount != journal.olderHistoryUnloadCount {
+            historyFillState = .idle
+            fillProgressTracker.reset()
+        }
         guard detailOnScreen, historyFillTask == nil else { return }
         guard historyFillState != .completed, historyFillState != .failed else { return }
         guard journal.cursor >= 0, journal.oldestSeq != nil, !journal.events.isEmpty else { return }
@@ -2417,6 +2440,7 @@ final class SessionViewModel: ObservableObject {
         guard historyFillState != .completed else { return }
         historyFillState = .completed
         historyFillCompletedAt = Date()
+        historyFillCompletedUnloadCount = journal.olderHistoryUnloadCount
  // 7 段时间线：先确保时间线已开始（首次发布的 reset 不得吃掉紧接着要写的
  // 段；无更早历史的路径会直接走到这里，跳过 `startHistoryFillIfPossible`
  // 的初始化）。
