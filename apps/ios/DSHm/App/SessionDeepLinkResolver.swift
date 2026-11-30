@@ -28,6 +28,12 @@ struct SessionDeepLinkResolver {
         addressesBySessionId = addresses
     }
 
+ /// 多 Mac（DD-09）：切换 Mac 时清空——表里全是**旧 Mac** 的会话 id，不同 Mac 的 sessionId 可能相同
+ ///（BASIS-37），留着会让新 Mac 的推送深链被旧地址短路。新 Mac 的列表加载后 `update(sessions:)` 重建。
+    mutating func reset() {
+        addressesBySessionId = [:]
+    }
+
  /// Number of session ids currently resolvable (diagnostics/tests).
     var knownSessionCount: Int { addressesBySessionId.count }
 

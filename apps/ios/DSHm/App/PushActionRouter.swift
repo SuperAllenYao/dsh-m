@@ -186,11 +186,18 @@ final class PushActionInbox {
 /// its default `.workspaces` route — the "tap lands on the workspace list"
 /// regression. The delegate stores the session id here before posting;
 /// `AppModel.init` drains it once the model exists and routes to the session.
+/// One parked notification tap (多 Mac DD-09：除 sessionId 外还带来源 Mac 的 `hostId`，AppModel 冷启动回放时
+/// 先按它定位 / 切换档案；旧插件不带 → nil）。
+struct PushDeepLinkTarget: Equatable {
+    var sessionId: String?
+    var hostId: String?
+}
+
 final class PushDeepLinkInbox {
     static let shared = PushDeepLinkInbox()
 
     private let lock = NSLock()
-    private var pending: String?
+    private var pending: PushDeepLinkTarget?
  /// Once AppModel is alive the live NotificationCenter path is authoritative;
  /// storing late taps would replay a stale session on the next cold launch.
     private var appModelIsLive = false
@@ -203,16 +210,26 @@ final class PushDeepLinkInbox {
 
  /// Stores a tap that arrives before AppModel exists; later taps are ignored
  /// here because the live publisher handles them.
-    func store(_ sessionId: String?) {
+    func store(sessionId: String?, hostId: String?) {
         lock.lock()
         defer { lock.unlock() }
         guard !appModelIsLive else { return }
         guard let sessionId, !sessionId.isEmpty else { return }
-        pending = sessionId
+        pending = PushDeepLinkTarget(sessionId: sessionId, hostId: hostId)
+    }
+
+ /// Unlabeled form kept for the existing callers / tests (same slot, no hostId).
+    func store(_ sessionId: String?) {
+        store(sessionId: sessionId, hostId: nil)
     }
 
  /// Returns the parked session id (if any) and clears the slot.
     func drain() -> String? {
+        drainTarget()?.sessionId
+    }
+
+ /// Returns the parked tap (sessionId + hostId, if any) and clears the slot.
+    func drainTarget() -> PushDeepLinkTarget? {
         lock.lock()
         defer { lock.unlock() }
         let value = pending

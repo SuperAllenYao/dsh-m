@@ -50,8 +50,12 @@ struct PairingCodeEntryView: View {
             }
             .onAppear {
                 model.onRedemption = { redemption in
-                    app.link.adopt(credentials: redemption.credentials)
-                    app.didPair()
+ // 多 Mac（DD-06 / DD-08）：`adopt` 由控制器之后的 `bind` 替代——这里只把凭据与电脑名交给它归并 + 绑定。
+ // 电脑名：redeem 响应的 `server.hostName`，空则签名载荷 `host.name`，仍空则 nil（连上后 `/health` 覆盖）。
+                    app.macController.didPair(
+                        credentials: redemption.credentials,
+                        hostName: redemption.hostName ?? redemption.payload?.host?.name
+                    )
                     dismiss()
                 }
                 model.start()
@@ -68,6 +72,13 @@ struct PairingCodeEntryView: View {
             }
             .onDisappear {
                 model.stop()
+            }
+ // 多 Mac（AC-16）：配对码兑换被拒（409 pair/bound）→ 收起本页，让配对面板出示被拒卡片（#add-rejected）。
+            .onChange(of: model.phase) { phase in
+                if case .failed(.bound) = phase {
+                    app.macController.didRejectPairing(.bound)
+                    dismiss()
+                }
             }
         }
     }

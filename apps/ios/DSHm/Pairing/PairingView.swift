@@ -10,12 +10,15 @@ struct PairingView: View {
     @State private var showCodeEntry = false
     @State private var showRelayConfig = false
     @State private var manualPrefill: String?
+    @State private var manualCurrentOrigin: String?
     @State private var isPairing = false
     @State private var errorText: String?
     @State private var infoText: String?
     @State private var cameraUnavailable = false
     @State private var advancedExpanded = false
     @State private var relayConfig: RelayServerConfig? = RelayConfigStore.load()
+    @State private var relayEntries: [RelayServerEntry] = RelayConfigStore.loadList()
+    @State private var showRelayPicker = false
 
     private var scannerUnavailable: Bool {
         #if targetEnvironment(simulator)
@@ -25,11 +28,26 @@ struct PairingView: View {
         #endif
     }
 
+ /// 多 Mac（AC-14）：已有档案时本页以 sheet 呈现（RootView）——显示「取消」、不显示品牌标、状态行只讲本面板的事；
+ /// 没有档案时是首次配对整页（#first-run），没有取消。
+    private var isSheet: Bool { !app.macController.profiles.isEmpty }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-                BrandMark()
+                if !isSheet {
+                    BrandMark()
+                        .padding(.top, Theme.Spacing.xs)
+                } else {
+                    HStack {
+                        Spacer()
+                        Button(L10n.t("取消")) { app.macController.dismissPairingSheet() }
+                            .font(Theme.Typography.bodyMedium)
+                            .foregroundStyle(Theme.Palette.accent)
+                            .accessibilityIdentifier("pair-cancel")
+                    }
                     .padding(.top, Theme.Spacing.xs)
+                }
 
                 ScreenTitle(title: "连接 Mac", subtitle: "扫描 Mac 上 DSH 的配对二维码，或输入 8 位配对码")
 
@@ -53,6 +71,12 @@ struct PairingView: View {
                         .accessibilityIdentifier("pair-info")
                 }
 
+ // 多 Mac（AC-16 / AC-17）：配对结果卡片按稿内嵌在面板里（#add-rejected 红色 / #add-dup 黄色），
+ // 面板保持打开；主按钮「重试」/「切换到它」，「取消」收起面板。
+                if let outcome = app.macController.pairingOutcome {
+                    PairingOutcomeCardView(outcome: outcome)
+                }
+
                 VStack(spacing: Theme.Spacing.s) {
                     Button {
                         showCodeEntry = true
@@ -66,26 +90,12 @@ struct PairingView: View {
                     .buttonStyle(PrimaryButtonStyle(glow: true))
                     .accessibilityIdentifier("pair-code-entry")
 
-                    Button {
-                        showRelayConfig = true
-                    } label: {
-                        HStack(spacing: Theme.Spacing.xxs) {
-                            Image(systemName: "network")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(relayConfig.map { L10n.f("远程服务器 · %@", $0.displayTarget) } ?? L10n.t("配置远程服务器"))
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(OutlineButtonStyle(tint: Theme.Palette.textSecondary, border: Theme.Palette.border))
-                    .accessibilityIdentifier("relay-config-entry")
-                    .accessibilityValue(relayConfig?.displayTarget ?? L10n.t("未配置"))
+                    relayRow
                 }
 
                 advancedSection
 
-                Text("配对后设备凭据保存在钥匙串；App 只连接你扫码的这台 Mac。")
+                Text("添加后可以随时在设置里解绑；一台手机可以连接多台 Mac。")
                     .font(Theme.Typography.label)
                     .foregroundStyle(Theme.Palette.textTertiary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -95,9 +105,13 @@ struct PairingView: View {
         }
         .background(Theme.Palette.background.ignoresSafeArea())
         .sheet(isPresented: $showManual) {
-            ManualPairingView(prefill: manualPrefill) {
-                app.didPair()
-            }
+            ManualPairingView(
+                prefill: manualPrefill,
+                onPaired: { credentials, hostName in
+                    app.macController.didPair(credentials: credentials, hostName: hostName)
+                },
+                currentOrigin: manualCurrentOrigin
+            )
             .environmentObject(app)
         }
         .sheet(isPresented: $showCodeEntry) {
@@ -106,10 +120,28 @@ struct PairingView: View {
         }
         .sheet(isPresented: $showRelayConfig) {
             RelayServerConfigView { config in
-                relayConfig = config
+                relayConfig = config ?? RelayConfigStore.load()
+                relayEntries = RelayConfigStore.loadList()
                 infoText = config.map { L10n.f("已保存远程服务器配置：%@", $0.displayTarget) }
                 errorText = nil
             }
+        }
+        .sheet(isPresented: $showRelayPicker) {
+            RelayServerPickerView(
+                profiles: app.macController.profiles,
+                onPicked: { config in
+                    relayConfig = config
+                    relayEntries = RelayConfigStore.loadList()
+                    infoText = L10n.f("远程服务器：%@", config.displayTarget)
+                    errorText = nil
+                },
+                onConfigured: { config in
+                    relayConfig = config ?? RelayConfigStore.load()
+                    relayEntries = RelayConfigStore.loadList()
+                    infoText = config.map { L10n.f("已保存远程服务器配置：%@", $0.displayTarget) }
+                    errorText = nil
+                }
+            )
         }
         .onAppear {
  // E2E scaffolding (env-gated, no product behavior): DSHM_E2E=1
@@ -119,7 +151,8 @@ struct PairingView: View {
                 advancedExpanded = true
             }
             relayConfig = RelayConfigStore.load()
-            guard let payload = app.envPairingPayload, app.link.credentials == nil else { return }
+            relayEntries = RelayConfigStore.loadList()
+            guard let payload = app.envPairingPayload, app.macController.profiles.isEmpty else { return }
  // E2E scaffolding (env-gated, no product behavior): DSHM_AUTOPAIR=1
  // pairs directly from the launch payload for simulator smoke runs.
             if ProcessInfo.processInfo.environment["DSHM_AUTOPAIR"] == "1" {
@@ -128,11 +161,42 @@ struct PairingView: View {
                 openManual(prefill: payload)
             }
         }
-        .onChange(of: app.link.phase) { phase in
-            if phase.isConnected {
-                app.didPair()
+ // 多 Mac：不再盯 `link.phase`——配对成功的收尾由 `macController.didPair` 一次做完（归并 / 绑定 / 路由），
+ // 旧写法「连上就 didPair」在 sheet 模式下会被当前 Mac 的连接状态误触发。
+    }
+
+ // MARK: - 远程服务器行（DD-16 / AC-18）
+
+ /// 0 台 → 可点去配置；1 台 → 不可点、直接显示地址；≥ 2 台 → 可点开选择面板（每台标注哪些 Mac 在用）。
+    @ViewBuilder
+    private var relayRow: some View {
+        let label = relayConfig.map { L10n.f("远程服务器 · %@", $0.displayTarget) } ?? L10n.t("配置远程服务器")
+        let canPick = relayEntries.count >= 2
+        let canConfigure = relayEntries.isEmpty
+        Button {
+            if canPick {
+                showRelayPicker = true
+            } else if canConfigure {
+                showRelayConfig = true
+            }
+        } label: {
+            HStack(spacing: Theme.Spacing.xxs) {
+                Image(systemName: "network")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(label)
+                Spacer(minLength: 0)
+                if canPick || canConfigure {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
             }
         }
+        .buttonStyle(OutlineButtonStyle(tint: Theme.Palette.textSecondary, border: Theme.Palette.border))
+        .disabled(!canPick && !canConfigure)
+        .opacity(canPick || canConfigure ? 1 : 0.9)
+        .accessibilityIdentifier("relay-config-entry")
+        .accessibilityValue(relayConfig?.displayTarget ?? L10n.t("未配置"))
+        .accessibilityHint(canPick ? L10n.t("选择服务器") : (canConfigure ? L10n.t("配置服务器") : ""))
     }
 
  // MARK: - Scanner card
@@ -235,6 +299,8 @@ struct PairingView: View {
  // resets 1.25 s after each delivery); tell the user, generically, that a
  // rescan is possible — no link-type wording.
         if errorText != nil { return L10n.t("可重新扫描二维码") }
+ // 多 Mac（AC-14）：sheet 模式下当前 Mac 的连接状态与本面板无关（它一直连着），只讲面板自己的状态。
+        if isSheet { return L10n.t("等待扫描") }
         switch app.link.phase {
         case .connected: return L10n.t("已配对，正在进入工作区")
         case .reconnecting: return L10n.t("已配对，正在重连")
@@ -247,7 +313,9 @@ struct PairingView: View {
  // MARK: - Actions
 
     private func openManual(prefill: String?) {
+ // 多 Mac：地址预填取当前档案的 origin。
         manualPrefill = prefill
+        manualCurrentOrigin = app.macController.current?.credentials.origin
         showManual = true
     }
 
@@ -275,8 +343,10 @@ struct PairingView: View {
     private func saveRelayConfig(text: String) {
         switch RelayServerConfig.parse(text) {
         case .success(let config):
-            RelayConfigStore.save(config)
+ // 多 Mac（DD-16）：列表语义——扫到的这台设为当前使用，其余保留。
+            RelayServerPicker.makeActive(config)
             relayConfig = config
+            relayEntries = RelayConfigStore.loadList()
             errorText = nil
             infoText = L10n.f("已保存远程服务器配置：%@", config.displayTarget)
         case .failure(let error):
@@ -292,15 +362,75 @@ struct PairingView: View {
         infoText = nil
         Task {
             do {
-                _ = try await app.link.pair(payload: payload, deviceName: AppSettings.deviceName)
+                let credentials = try await app.link.pair(payload: payload, deviceName: AppSettings.deviceName)
                 isPairing = false
                 relayConfig = RelayConfigStore.load()
-                app.didPair()
+                relayEntries = RelayConfigStore.loadList()
+ // 多 Mac（DD-06 / DD-08）：`pair()` 内部已 adopt（拆旧连接），这里把它归并成档案并绑到正确的 Mac。
+ // 电脑名：这条路径拿不到 redeem 响应的 `server.hostName`（`pair()` 只返回凭据），取签名载荷的 `host.name`
+ //（与 `server.hostName` / `/health.hostName` 同值，IMP-2），连上后连接层再用 `/health` 覆盖。
+                _ = app.macController.didPair(credentials: credentials, hostName: payload.host?.name)
             } catch {
-                errorText = error.localizedDescription
                 isPairing = false
+ // 多 Mac（AC-16）：`/pair/redeem` 只会为 `pair/bound` 回 409（IMP-2）→ 出被拒卡片、不写档案。
+                if case LinkError.httpStatus(409, _) = error {
+                    app.macController.didRejectPairing(.bound)
+                } else {
+                    errorText = error.localizedDescription
+                }
             }
         }
+    }
+}
+
+// MARK: - 多 Mac：配对结果卡片（设计稿 #add-rejected / #add-dup）
+
+/// 配对面板里的结果卡片：被拒（红）/ 已添加过（黄）；「取消」收起面板，主按钮「重试」/「切换到它」。
+struct PairingOutcomeCardView: View {
+    @EnvironmentObject private var app: AppModel
+    let outcome: PairingOutcomeCard
+
+    private var isRejected: Bool { outcome.kind == .rejected }
+
+    private var stroke: Color {
+        isRejected ? Theme.Palette.dangerBorder : Theme.Palette.warning
+    }
+
+    private var fill: Color {
+        isRejected ? Theme.Palette.danger.opacity(0.12) : Theme.Palette.warning.opacity(0.10)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            Text(outcome.title)
+                .font(Theme.Typography.cardTitle)
+                .foregroundStyle(Theme.Palette.textPrimary)
+            Text(outcome.message)
+                .font(Theme.Typography.caption)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Theme.Spacing.s) {
+                Button(outcome.cancelTitle) {
+                    app.macController.cancelPairingOutcome()
+                }
+                .buttonStyle(OutlineButtonStyle(tint: Theme.Palette.textPrimary, border: Theme.Palette.border))
+                .accessibilityIdentifier("pair-outcome-cancel")
+                Button(outcome.confirmTitle) {
+                    app.macController.confirmPairingOutcome()
+                }
+                .buttonStyle(PrimaryButtonStyle(glow: false))
+                .accessibilityIdentifier("pair-outcome-confirm")
+            }
+        }
+        .padding(Theme.Spacing.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(fill, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(stroke, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(isRejected ? "pair-outcome-rejected" : "pair-outcome-duplicate")
     }
 }
 

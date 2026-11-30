@@ -69,6 +69,9 @@ enum PairingCodeFailure: Equatable {
  /// stored config (spec §3 A3), so this is actionable — not a generic network
  /// error and not a re-pair requirement.
     case relayConfigMismatch
+ /// 多 Mac（AC-16 / DD-11）：`pair/bound`（HTTP 409）——这台 Mac 已绑定其它手机，须先在那台 Mac 的
+ /// 「DSH-m 手机连接」页点「撤销」。本机不保存这台 Mac；配对面板据此出示被拒卡片。
+    case bound
  /// Transport-level failure (localized by `NetworkErrorInterpreter`).
     case network(String)
 
@@ -76,7 +79,7 @@ enum PairingCodeFailure: Equatable {
     var keepsCode: Bool {
         switch self {
         case .invalid, .rateLimited, .network, .noTarget, .selectionRequired,
-             .notFound, .hostInactive, .contractPending, .relayConfigMismatch:
+             .notFound, .hostInactive, .contractPending, .relayConfigMismatch, .bound:
             return true
         case .expired, .locked, .malformed, .pinMismatch, .signatureInvalid:
             return false
@@ -114,6 +117,8 @@ enum PairingCodeFailure: Equatable {
             return L10n.t("配对载荷签名校验失败（载荷可能被篡改）")
         case .relayConfigMismatch:
             return L10n.t("服务器配置已更新，请用二维码配对一次即可自动同步。")
+        case .bound:
+            return L10n.t("这台 Mac 已绑定其他手机，请在这台 Mac 的 DSH「DSH-m 手机连接」页点「撤销」，然后再试。")
         case .network(let detail):
             return detail
         }
@@ -148,6 +153,8 @@ enum PairingCodeErrorMapper {
             return .hostInactive
         case "contract/pending":
             return .contractPending
+        case "pair/bound":
+            return .bound
         default:
             break
         }
@@ -156,6 +163,9 @@ enum PairingCodeErrorMapper {
         switch status {
         case 401:
             return .invalid(remaining: json["remaining"]?.intValue.map(Int.init))
+        case 409:
+ // 多 Mac：`/pair/code/redeem` 只会为 `pair/bound` 回 409（IMP-2），error 缺失也按被拒处理。
+            return .bound
         case 410:
             return .expired
         case 423:
