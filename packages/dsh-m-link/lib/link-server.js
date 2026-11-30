@@ -51,7 +51,7 @@ import { AuditLog } from './audit.js';
 import { AuthService } from './auth.js';
 import { ensureCerts, rotateCa as rotateCaCerts, rotateLeaf as rotateLeafCerts } from './certs.js';
 import { probeWithRetries } from './contract.js';
-import { DeviceStore, keyFingerprint256, normalizeDevicePublicKey } from './devices.js';
+import { DeviceStore, keyFingerprint256, keyPin, normalizeDevicePublicKey } from './devices.js';
 import { FrameAudit } from './frame-audit.js';
 import { ensureHostIdentity } from './host-identity.js';
 import { auditFilesStatus, buildNetlogZip } from './netlog-export.js';
@@ -710,6 +710,8 @@ export class LinkServer {
     this.counters = {
       redeemed: 0,
       pairRejected: 0,
+ // DD-11：因「这台 Mac 已绑定其它手机」被拒的配对次数（pairRejected 的子集）。
+      pairBoundRejected: 0,
       pairCodeRejected: 0,
       authOk: 0,
       authFailed: 0,
@@ -727,6 +729,8 @@ export class LinkServer {
       muxTakeovers: 0,
       muxRejected401: 0,
       revokedDevices: 0,
+ // DD-10 / AC-20：手机经 POST /devices/unpair 自行解绑（记录被硬删）的次数。
+      unpairedDevices: 0,
       notifications: 0,
       p1Upgrades: 0,
       p1Rejected: 0,
@@ -950,6 +954,12 @@ export class LinkServer {
  * Startup migration: collapse pre-existing duplicate active device records
  * (left behind by older plugin versions that never deduped pairing) so turn-end
  * pushes fan out once per physical phone instead of once per stale record.
+ *
+ * 多 Mac 迭代（DD-11 / DEC-12 / AC-27 / AC-28）：同手机去重之后再按身份（publicKey）
+ * 把 active 设备分组，≥2 组（升级前确实绑了多台手机）只保留 lastSeenAt 最大的一组、
+ * 其余 revoke(..., 'startup-multi-phone') 并追加一张 migration 说明卡；
+ * <2 组什么都不做（单手机用户升级后原手机照常可用，不出现说明）。
+ * 调用方：startInternal 加载 devices 后立即调用一次。真值：devices.json devices[] 与 notices[]。
  */
   dedupeActiveDevicesAtStartup() {
     if (this.devices === undefined) return 0;
@@ -971,7 +981,50 @@ export class LinkServer {
       if (keyId !== undefined) seenKeys.set(keyId, device.deviceId);
       if (token !== undefined) seenTokens.set(token, device.deviceId);
     }
+    revoked += this.collapseToMostRecentPhoneAtStartup();
     return revoked;
+  }
+
+ /**
+ * 启动整理第二步（DD-11 / AC-27 / AC-28）：active 设备按身份公钥分组，≥2 组时只留
+ * lastSeenAt 最大的一组，其余 `revoke(..., 'startup-multi-phone')`，并记一张 migration 说明卡。
+ * 返回本次撤销的台数；<2 组直接返回 0、不写任何东西。
+ * 只在启动时调用（此时没有活连接 / 内存 token，所以直接走 devices.revoke，不经 revokeDevice）。
+ * 真值：devices.json devices[].revokedReason = 'startup-multi-phone' 与 notices[] kind=migration。
+ */
+  collapseToMostRecentPhoneAtStartup() {
+    const groups = new Map();
+    for (const device of this.devices.active()) {
+      const key = typeof device.publicKey === 'string' ? device.publicKey : '';
+      const group = groups.get(key);
+      if (group === undefined) groups.set(key, [device]);
+      else group.push(device);
+    }
+    if (groups.size < 2) return 0;
+    let keptKey;
+    let keptMax = -Infinity;
+    for (const [key, list] of groups) {
+      const max = Math.max(...list.map((device) => device.lastSeenAt ?? 0));
+      if (max > keptMax) {
+        keptMax = max;
+        keptKey = key;
+      }
+    }
+    const keptGroup = groups.get(keptKey);
+    const kept = [...keptGroup].sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0))[0];
+    const revokedIds = [];
+    for (const [key, list] of groups) {
+      if (key === keptKey) continue;
+      for (const device of list) {
+        this.devices.revoke(device.deviceId, 'startup-multi-phone');
+        this.audit?.record?.('device.revoked-startup-multi-phone', { deviceId: device.deviceId, keptDeviceId: kept.deviceId, keyId: device.keyId });
+        revokedIds.push(device.deviceId);
+      }
+    }
+    if (revokedIds.length === 0) return 0;
+    this.devices.recordMigrationNotice({ keptDeviceId: kept.deviceId, revokedDeviceIds: revokedIds });
+    log('startup multi-phone migration: kept device ' + kept.deviceId + ' (' + kept.name + '), revoked ' + revokedIds.length + ' other phone(s)');
+    return revokedIds.length;
   }
 
  /**
@@ -1351,6 +1404,10 @@ export class LinkServer {
  // approval/question (and the frame-path turn-end/failure
  // fallback) are titled with the triggering session's title.
       resolveSessionTitle: (sessionId) => this.resolvePushTitle(sessionId),
+ // DD-09 / AC-13：每条推送 payload 根带来源 Mac 的 hostId / hostName。取值器而非固定值，
+ // 因为 Notifier 在 effectiveHostName（pairing.hostName）确定之前就建好了。
+ // 生产路径恒有 hostInfo；只有单测直接 new Notifier 不传时 payload 才不带这两个字段。
+      hostInfo: () => ({ hostId: this.hostIdentity?.hostId, hostName: this.effectiveHostName() }),
     });
  // task-5 (user requirement): turn completion must be delivered even when the
  // App is not following the session / not running. The watcher polls
@@ -1609,7 +1666,19 @@ export class LinkServer {
     return result;
   }
 
- /** Public liveness document (no device names, no secrets). */
+ /**
+ * 这台 Mac 对外展示的有效电脑名（DD-06 / DD-11 / AC-22）：用户配置优先，否则
+ * os.hostname() 去 .local 后加「 的 Mac」，再不行回落 'DeepSeek Harness Mac'——
+ * 与 PairingService（QR payload host.name、Bonjour、隧道 hello）用的是同一个值。
+ * 调用方：/health、配对响应 server.hostName、推送 payload hostName。真值：this.pairing.hostName。
+ * 手机每次连接读 /health.hostName 覆盖本地档案，所以这里必须与配对响应一致。
+ */
+  effectiveHostName() {
+    if (typeof this.pairing?.hostName === 'string' && this.pairing.hostName.length > 0) return this.pairing.hostName;
+    return typeof this.config.hostName === 'string' ? this.config.hostName : '';
+  }
+
+ /** Public liveness document (no phone names, no secrets; `hostName` is this Mac's own display name). */
   health(ip) {
  // root-cause fix: a phone probe is the best moment to refresh the
  // Mac's current LAN endpoints (cheap getifaddrs; only rebuilds on change).
@@ -1618,6 +1687,9 @@ export class LinkServer {
       ok: true,
       plugin: PLUGIN_NAME,
       version: PLUGIN_VERSION,
+ // DD-06 / AC-22: 手机每次连接建立时读这里的 hostName 覆盖本地档案里的电脑名；
+ // 与配对响应 server.hostName 同源（effectiveHostName），旧 App 忽略该字段。
+      hostName: this.effectiveHostName(),
  // P1 capability probe (design §6): the M2 App reads this before dialing
  // `?proto=2`, so a v2 plugin is detected without paying a 401 first. The
  // App accepts either a legacy string or this array; no ticket/secret here.
@@ -2169,6 +2241,7 @@ export class LinkServer {
     if (url.pathname === '/auth/challenge' && request.method === 'POST') return this.handleAuthChallenge(request, response, ip);
     if (url.pathname === '/auth/verify' && request.method === 'POST') return this.handleAuthVerify(request, response, ip);
     if (url.pathname === '/devices/push-token' && request.method === 'POST') return this.handlePushToken(request, response, ip);
+    if (url.pathname === '/devices/unpair' && request.method === 'POST') return this.handleUnpair(request, response, ip);
     if (url.pathname === SESSION_PERMISSION_PATH && request.method === 'POST') return this.handleSessionPermission(request, response, ip);
     if (url.pathname === SESSION_CREATE_PATH && request.method === 'POST') return this.handleSessionCreate(request, response, ip);
     if (url.pathname === SESSION_PIN_PATH && request.method === 'POST') return this.handleSessionPin(request, response, ip);
@@ -2346,19 +2419,64 @@ export class LinkServer {
  */
   async completeRedeem({ name, publicKey, platform, ip, includePayload = false }) {
     const credential = randomBytes(32).toString('base64url');
-    const device = this.devices.create({
-      name,
-      publicKey,
-      platform,
-      credential,
-      ip,
-    });
-    device.downstream = undefined;
-    device.idleTimer = undefined;
+ // 一台 Mac 只归一台手机（DD-11 / DEC-02 / AC-16 / AC-26）：在 create 之前按三分支判定。
+ // 「认得出」= 设备身份公钥相同（手机钥匙串里的身份密钥，解绑 / 重装 App 不换）。
+ // ① active 里有同 publicKey → 更新该记录（新凭据），不新建；
+ // ② active 非空且全是不同 publicKey → 409 pair/bound，即使存在同公钥的已撤销记录也拒绝
+ //    （已撤销的旧手机不能顶替主人），并记一张 rejected 提示卡；
+ // ③ active 为空 → 有同 publicKey 的已撤销记录则更新并清 revokedAt，否则新建。
+    const active = this.devices.active();
+    const sameKeyActive = active.find((device) => device.publicKey === publicKey.toString('base64url'));
+    if (active.length > 0 && sameKeyActive === undefined) {
+      this.counters.pairRejected += 1;
+      this.counters.pairBoundRejected += 1;
+      this.devices.recordRejectedNotice({ name, platform });
+      this.audit.record('pair.bound', { name, platform, keyId: keyPin(publicKey), ip, activeDevices: active.length });
+      log('pair/redeem rejected: this Mac is already bound to another phone (' + active.length + ' active device(s)); name=' + String(name));
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: 'pair/bound',
+          message: 'this Mac is already bound to another phone; revoke it on the Mac (DSH-m 手机连接 → 已配对设备 → 撤销) before pairing a new one',
+        },
+      };
+    }
+    let device;
+    let redemptionSnapshot;
+    let pairingMode;
+    if (sameKeyActive !== undefined) {
+ // ① 认得出的手机重新配对：保留 deviceId / createdAt / pushToken 与可能存在的活连接，
+ // 只换凭据、刷新名称 / 平台 / 活跃时间。
+      device = sameKeyActive;
+      pairingMode = 'update';
+      redemptionSnapshot = this.devices.applyRedemption(device, { credential, ip, name, platform });
+    } else {
+      const revived = this.devices.findRevokedByPublicKey(publicKey);
+      if (revived !== undefined) {
+ // ③a active 为空且同公钥记录曾被撤销：复活同一条记录并清 revokedAt。
+        device = revived;
+        pairingMode = 'revive';
+        redemptionSnapshot = this.devices.applyRedemption(device, { credential, ip, name, platform });
+      } else {
+ // ③b 全新手机。
+        device = this.devices.create({
+          name,
+          publicKey,
+          platform,
+          credential,
+          ip,
+        });
+        pairingMode = 'create';
+      }
+    }
     try {
       await this.ensurePeer(device).connect('answer');
     } catch (error) {
-      this.devices.remove(device.deviceId);
+ // 新建的记录直接删；既有记录（认得出的手机重新配对 / 复活）只回滚这次配对改动，
+ // 不能因为上游瞬断把主人的记录弄丢或退回已撤销状态。
+      if (pairingMode === 'create') this.devices.remove(device.deviceId);
+      else this.devices.restoreRedemption(device, redemptionSnapshot);
       this.counters.pairRejected += 1;
       if (error?.code === 'ctx-inactive' || !this.ctxActive()) {
         this.audit.record('pair.inactive-context', { deviceId: device.deviceId, ip });
@@ -2372,8 +2490,8 @@ export class LinkServer {
  // 推送是按设备逐条发送的，重复记录会让同一条通知弹 N 次。
  // 配对成功即撤销旧重复记录，只保留本次这条。
     const deduped = this.revokeDuplicateDevices(device);
-    this.audit.record('pair.redeemed', { deviceId: device.deviceId, keyId: device.keyId, name: device.name, platform: device.platform, ip, deduped });
-    log('pair/redeem ok: device ' + device.deviceId + ' (' + device.name + ', key ' + String(device.keyId).slice(0, 12) + '…)');
+    this.audit.record('pair.redeemed', { deviceId: device.deviceId, keyId: device.keyId, name: device.name, platform: device.platform, ip, deduped, mode: pairingMode });
+    log('pair/redeem ok (' + pairingMode + '): device ' + device.deviceId + ' (' + device.name + ', key ' + String(device.keyId).slice(0, 12) + '…)');
     if (this.config.debug.reissuePairToken) {
       this.pairing.refresh('debug-reissue');
       await this.writeDebugPairPayload();
@@ -2389,7 +2507,8 @@ export class LinkServer {
         plugin: PLUGIN_NAME,
         version: PLUGIN_VERSION,
         hostId: this.hostIdentity.hostId,
-        hostName: this.config.hostName,
+ // DD-06 / AC-22：与 /health.hostName 同一个有效电脑名（effectiveHostName），手机存入档案。
+        hostName: this.effectiveHostName(),
       },
       tls: { caPin: this.certs.caPin, leafPin: this.certs.leafPin },
       auth: this.authDescriptor(),
@@ -2617,6 +2736,36 @@ export class LinkServer {
       tokenFingerprint: fingerprint,
       renamed,
     });
+  }
+
+ /**
+ * `POST /devices/unpair` — 手机发起解绑（DD-10 / BASIS-18/19/36/41 / AC-20）。
+ *
+ * 鉴权同 /devices/push-token：Bearer api token（手机没有有效 token 时先走 challenge / verify 取一个）。
+ * 处理：对该 token 对应的设备 revokeDevice('phone-unpair')（断活连接 + 吊销该设备全部 token）
+ * → devices.remove 硬删记录 → 204 无正文。
+ * 拒绝：token 对应设备已撤销 / 已不存在 / token 无效 → 401 {ok:false, error}，错误码与现有鉴权拒绝一致
+ * （auth/revoked = Mac 早已撤销本手机；App 据此按「需要重新配对」处理，不再提示「仍记得本手机」）。
+ * 真值：devices.json 不再有该设备；桌面端「已配对设备」不再列出本手机；另一台手机此时可以配对。
+ * 旧插件对未知路由回 404 文本（BASIS-41），App 据此走 AC-21 路径，不需要插件做版本协商。
+ */
+  async handleUnpair(request, response, ip) {
+    const authorized = this.authorizeApi(request, ip);
+    if (authorized.device === undefined) {
+      this.audit.record('device.unpair-rejected', { error: authorized.error ?? 'auth/required', ip });
+      return sendJson(response, 401, { ok: false, error: authorized.error ?? 'auth/required' });
+    }
+    const device = authorized.device;
+    const deviceId = device.deviceId;
+    this.revokeDevice(deviceId, 'phone-unpair');
+    this.devices.remove(deviceId);
+    this.counters.unpairedDevices += 1;
+    this.audit.record('device.unpaired', { deviceId, keyId: device.keyId, ip });
+    log('device ' + deviceId + ' unpaired from the phone (record removed)');
+ // 204 必须无正文：不写 content-type / content-length，直接结束响应。
+    response.writeHead(204);
+    response.end();
+    return undefined;
   }
 
  // ------------------------------------------------ M5 session permission ---
@@ -3432,6 +3581,7 @@ export class LinkServer {
         return { error: 'auth/revoked' };
       }
       this.counters.authOk += 1;
+      this.touchOnHello(device);
       return { device };
     }
     if (typeof auth.muxToken === 'string' && auth.muxToken.length > 0) {
@@ -3446,9 +3596,24 @@ export class LinkServer {
         return { error: 'auth/revoked' };
       }
       this.counters.authOk += 1;
+      this.touchOnHello(device);
       return { device };
     }
     return { error: 'auth/required' };
+  }
+
+ /**
+ * mux hello 直连鉴权成功后刷新设备的 lastSeenAt（DD-11 / BASIS-16 / AC-27）。
+ * 调用方：resolveP1HelloAuth 的 ticket 与 muxToken 两条路径。真值：devices.json 的 lastSeenAt。
+ * 以前只有 /auth/verify 成功才更新，靠 ticket 续连的手机时间不前进，升级整理会判错「最近一台」。
+ * hello 每条连接只发生一次，所以这里的落盘频率与 /auth/verify 相同。
+ */
+  touchOnHello(device) {
+    try {
+      this.devices.touch(device);
+    } catch (error) {
+      log('touch device on hello failed: ' + String(error?.message ?? error));
+    }
   }
 
  /** In-memory HMAC key for resume tickets (process lifetime; never persisted). */
@@ -3985,6 +4150,20 @@ export class LinkServer {
 
  // ------------------------------------------------------------------ admin ---
 
+ /**
+ * 绑定状态（DD-11 / AC-25 / DEC-21）：active 设备恰好 1 台 → { name, connected }，否则 null。
+ * 调用方：statusPayload（桌面端「DSH-m 手机连接」页顶部）。真值：devices.json active 记录 + 运行时连接。
+ * connected = 该设备当前有活连接（手机的 downstream WebSocket 仍挂着，或 mux 通道仍在表里）。
+ */
+  boundDeviceInfo() {
+    if (this.devices === undefined) return null;
+    const active = this.devices.active();
+    if (active.length !== 1) return null;
+    const device = active[0];
+    const connected = device.downstream !== undefined || this.p1Channels?.has(device.deviceId) === true;
+    return { deviceId: device.deviceId, name: device.name, connected };
+  }
+
   statusPayload() {
  // task-11: keep the global P1 counters fresh before anyone reads them
  // (the channel owns the authoritative stats until it is dropped).
@@ -4020,6 +4199,10 @@ export class LinkServer {
       deviceEndpoints: this.deviceEndpoints,
       fetchRoutes: this.config.fetchRoutes.enabled === false ? [] : this.config.fetchRoutes.allow,
       devices: { total: this.devices?.size() ?? 0, active: this.devices?.active().length ?? 0 },
+ // DD-11 / AC-25：这台 Mac 的绑定状态（active 恰 1 台 → 名称 + 是否有活连接，否则 null）
+ // 与桌面提示卡（原样来自 devices.json notices[]，桌面端点「知道了」后经 notices.ack 移除）。
+      pairing: { bound: this.boundDeviceInfo() },
+      notices: this.devices?.noticesList() ?? [],
  // DD-10/16: audit size (stat only) drives the panel's export button state.
       audit: auditFilesStatus(this.dataDir),
       apns: this.apns?.info(),
@@ -4372,6 +4555,16 @@ export class LinkServer {
       }
       case 'devices.revokeAll':
         return { ok: true, data: this.revokeAllDevices('desktop-ui') };
+      case 'notices.ack': {
+ // 桌面端「知道了」（DD-11 / DEC-21）：移除 body.kind 指定类别的全部提示卡；幂等。
+        const kind = body.kind;
+        if (kind !== 'rejected' && kind !== 'migration') {
+          return { ok: false, error: 'admin/bad-request', message: 'notices.ack requires kind=rejected|migration' };
+        }
+        const removed = this.devices.removeNotices(kind);
+        this.audit.record('notice.acked', { kind, removed });
+        return { ok: true, data: { kind, removed, notices: this.devices.noticesList() } };
+      }
       case 'certs.info':
         return { ok: true, data: this.certsInfo() };
       case 'certs.rotateLeaf':

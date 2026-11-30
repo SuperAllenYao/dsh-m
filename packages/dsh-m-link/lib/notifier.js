@@ -101,6 +101,7 @@ export class Notifier {
  * now?: => number,
  * isTurnEndWatched?: (device) => boolean,
  * resolveSessionTitle?: (sessionId: string) => Promise<SessionTitleInfo|undefined>|SessionTitleInfo|undefined,
+ * hostInfo?: () => {hostId?: string, hostName?: string},
  * }} options
  *
  * `resolveSessionTitle` is the session-title source: the caller
@@ -108,6 +109,12 @@ export class Notifier {
  * its `session/list` cache, refreshing it on demand. It may be async — the
  * alert is already queued behind `this.queue`, so resolving there never blocks
  * the frame bridge.
+ *
+ * `hostInfo` (DD-09 / AC-13) is the source of the `hostId` / `hostName` fields
+ * every payload root carries, so a phone paired with several Macs can route a
+ * notification to the Mac that sent it. A getter, because link-server builds
+ * the Notifier before it knows the effective host name. Unit tests that build a
+ * Notifier without it keep the pre-multi-Mac payload shape byte for byte.
  */
   constructor({
     devices,
@@ -118,6 +125,7 @@ export class Notifier {
     now = () => Date.now(),
     isTurnEndWatched = () => false,
     resolveSessionTitle = () => undefined,
+    hostInfo,
   }) {
  /** Session-title resolver (see the constructor JSDoc above). */
     this.resolveSessionTitle =
@@ -125,6 +133,8 @@ export class Notifier {
     this.devices = devices;
     this.apns = apns;
     this.audit = audit;
+ /** 来源 Mac 的 {hostId, hostName} 取值器（见构造函数 JSDoc）；未注入时 payload 不带这两个字段。 */
+    this.hostInfo = typeof hostInfo === 'function' ? hostInfo : undefined;
     this.config = {
       enabled: true,
       approval: true,
@@ -380,7 +390,7 @@ export class Notifier {
             title: titleInfo.title,
             body,
             threadId,
-            data,
+            data: this.withHostFields(data),
             category,
             collapseId,
           });
@@ -397,11 +407,34 @@ export class Notifier {
   }
 
  /**
+ * 给 payload 根补上来源 Mac 的 `hostId` / `hostName`（DD-09 / AC-13）。
+ * 调用方：notify（alert）与 sendSilent（后台刷新）。真值：APNs payload JSON 根字段，
+ * App 点通知时先按 hostId 找 Mac 档案、再在该连接里开会话。
+ * 未注入 hostInfo（单测）或取不到非空字符串时原样返回 `data`，不改既有 payload 形状。
+ */
+  withHostFields(data) {
+    if (typeof this.hostInfo !== 'function') return data;
+    let info;
+    try {
+      info = this.hostInfo() ?? {};
+    } catch {
+      info = {};
+    }
+    const hostId = typeof info.hostId === 'string' && info.hostId.length > 0 ? info.hostId : undefined;
+    const hostName = typeof info.hostName === 'string' && info.hostName.length > 0 ? info.hostName : undefined;
+    if (hostId === undefined && hostName === undefined) return data;
+    const root = data === undefined || data === null || typeof data !== 'object' ? {} : { ...data };
+    if (hostId !== undefined) root.hostId = hostId;
+    if (hostName !== undefined) root.hostName = hostName;
+    return root;
+  }
+
+ /**
  * M4: background refresh push (content-available) for the same key events.
  *
  * Coalesced per device with `silentMinIntervalMs` so a burst of turn-ends does
  * not burn the iOS background budget; the alert push above is never coalesced.
- * The payload is `{aps:{"content-available":1}, type:"sync", reason, sessionId?}`
+ * The payload is `{aps:{"content-available":1}, type:"sync", reason, sessionId?, hostId?, hostName?}`
  * — iOS refreshes data only, it never answers/approves from a silent push.
  */
   sendSilent(device, kind, data) {
@@ -425,12 +458,12 @@ export class Notifier {
         environment: device.pushEnvironment,
         topic: this.apns.topic,
         silent: true,
-        data: {
+        data: this.withHostFields({
           type: 'sync',
           reason: kind,
           ...(data?.sessionId === undefined ? {} : { sessionId: data.sessionId }),
           ...(data?.eventId === undefined ? {} : { eventId: data.eventId }),
-        },
+        }),
       }))
       .then((result) => {
         if (result.ok === false) this.log('APNs silent send failed (' + kind + '): ' + String(result.error));

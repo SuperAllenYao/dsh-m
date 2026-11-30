@@ -39,6 +39,10 @@ for p in /etc/dshm-relay /var/lib/dshm-relay; do
   if test -d "$p"; then echo "existsdir=$p"; fi
 done
 if id -u dshm-relay >/dev/null 2>&1; then echo "user=dshm-relay"; fi
+# Server relay version: "dshm-relay version" prints "dshm-relay <ver> (protocol ...)";
+# an install old enough to lack the sub-command (or a missing binary) leaves this
+# empty and the engine treats the version as unknown (DD-13).
+if test -x /usr/local/bin/dshm-relay; then echo "relayVersion=$(/usr/local/bin/dshm-relay version 2>/dev/null | awk '{print $2}' | head -1)"; else echo "relayVersion="; fi
 # relay.yaml lives in a 0750 root:dshm-relay dir, so a non-root login user cannot
 # even stat the file, let alone read it. Probe the existence and the bytes through
 # sudo -n too: an upgrade must be able to reuse the existing control port /
@@ -53,6 +57,16 @@ else
   relay_config=$(cat /etc/dshm-relay/relay.yaml 2>/dev/null)
 fi
 if [ -n "$relay_config" ]; then printf '%s\n' "$relay_config"; else echo "__unreadable__"; fi
+# Online Mac count straight from the running relay's own /healthz (loopback, same
+# probe install.sh uses). Informational only: this Mac is not connected yet, so
+# the engine re-reads "hosts" after finalize for the result row (BASIS-28/35).
+echo "@@relayhealth"
+relay_health=""
+if [ "$(systemctl is-active dshm-relay 2>/dev/null)" = "active" ] && command -v curl >/dev/null 2>&1; then
+  relay_port=$(printf '%s\n' "$relay_config" | sed -n 's/^[[:space:]]*listen:.*:\([0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -1)
+  if [ -n "$relay_port" ]; then relay_health=$(curl -fsSk --max-time 3 "https://127.0.0.1:$relay_port/healthz" 2>/dev/null || true); fi
+fi
+if [ -n "$relay_health" ]; then printf '%s\n' "$relay_health"; else echo "__none__"; fi
 echo "@@sudo"
 if test "$(id -u)" = "0"; then echo "uid0=yes"; else
   if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then echo "sudo=ok"; else echo "sudo=no"; fi
@@ -126,6 +140,7 @@ export function parseOsRelease(text) {
 
 /**
  * Parse the marker-delimited preflight output.
+ * 调用方：engine.stepDiscover；真值：PREFLIGHT_SCRIPT 在服务器上的输出（@@relay 的 relayVersion=、@@relayhealth 的 healthz JSON）。
  * @param {string} stdout
  */
 export function parsePreflightOutput(stdout) {
@@ -154,6 +169,7 @@ export function parsePreflightOutput(stdout) {
   const listenText = lines('listen').join('\n');
   const relayLines = lines('relay');
   const relayConfigLines = lines('relayconfig');
+  const relayHealthText = lines('relayhealth').join('\n').trim();
   const sudoLines = lines('sudo');
   const toolLines = lines('tools');
   const facts = {
@@ -182,12 +198,24 @@ export function parsePreflightOutput(stdout) {
       userPresent: false,
       files: /** @type {string[]} */ ([]),
       configText: relayConfigLines.join('\n').trim(),
+      // Truth = `/usr/local/bin/dshm-relay version` on the server (empty → unknown).
+      version: undefined,
+      // Truth = the running relay's own /healthz (loopback); undefined when not running.
+      health: undefined,
     },
     tools: toolLines
       .map((line) => line.trim())
       .filter((line) => line.startsWith('tool='))
       .map((line) => line.slice('tool='.length)),
   };
+  if (relayHealthText.length > 0 && relayHealthText !== '__none__' && relayHealthText.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(relayHealthText);
+      if (parsed !== null && typeof parsed === 'object') facts.existingRelay.health = parsed;
+    } catch {
+      facts.existingRelay.health = undefined;
+    }
+  }
   for (const line of relayLines) {
     const [key, ...rest] = line.split('=');
     const value = rest.join('=');
@@ -200,6 +228,7 @@ export function parsePreflightOutput(stdout) {
       if (value.trim() === '/var/lib/dshm-relay') facts.existingRelay.dataDirPresent = true;
     }
     else if (key === 'user') facts.existingRelay.userPresent = value.trim() === 'dshm-relay';
+    else if (key === 'relayVersion' && value.trim().length > 0) facts.existingRelay.version = value.trim();
   }
   facts.existingRelay.binPresent = facts.existingRelay.files.includes('/usr/local/bin/dshm-relay');
   facts.existingRelay.configPresent = facts.existingRelay.files.includes('/etc/dshm-relay/relay.yaml');
@@ -228,19 +257,103 @@ export function parseExistingRelayConfig(configText) {
   };
 }
 
+/**
+ * Address normalisation for "is this the same server address" (DD-12):
+ * lowercase, drop one trailing dot, drop IPv6 brackets. Deliberately does NOT
+ * resolve DNS — the comparison stays local and deterministic.
+ * Called by assessPreflight; truth = the `publicHost:` line of relay.yaml vs the
+ * user's input.
+ * 调用方：assessPreflight（同一台服务器判定）；真值：服务器 /etc/dshm-relay/relay.yaml 的 publicHost 行。
+ * @param {unknown} raw
+ */
+export function normalizeAddress(raw) {
+  if (typeof raw !== 'string') return '';
+  let value = raw.trim().toLowerCase();
+  if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1);
+  if (value.endsWith('.')) value = value.slice(0, -1);
+  return value;
+}
+
+/**
+ * Compare two dotted version strings numerically ("1.4.10" > "1.4.2"). Any
+ * non-numeric suffix on a part ("-test", "-rc1") is ignored for that part; a
+ * missing/empty version never compares equal to a real one.
+ * Returns 1 when a > b, -1 when a < b, 0 when equal.
+ * Truth = `dshm-relay version` (server) vs the asset manifest version (local).
+ * 调用方：classifyDeployment；真值：服务器上 `/usr/local/bin/dshm-relay version` 第 2 列 vs 插件 assets/relay/index.json 的 version。
+ * @param {unknown} a
+ * @param {unknown} b
+ */
+export function compareVersions(a, b) {
+  const parse = (value) => {
+    if (typeof value !== 'string' || value.trim().length === 0) return undefined;
+    return value.trim().split('.').map((part) => Number.parseInt(part.replace(/\D.*$/u, ''), 10));
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (left === undefined || right === undefined) return left === right ? 0 : left === undefined ? -1 : 1;
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const l = left[index] ?? 0;
+    const r = right[index] ?? 0;
+    if (l !== r) return l > r ? 1 : -1;
+  }
+  return 0;
+}
+
+/**
+ * Decide the deployment kind for an existing relay (DD-13): fresh (no relay),
+ * join (same version, or unknown server version), upgrade (local newer), keep
+ * (server newer). `updateAddress` never changes the kind — it is reported
+ * separately via `plan.addressUpdate` so the UI can say "address updated".
+ * 调用方：assessPreflight；真值：发现阶段 PREFLIGHT_SCRIPT 读到的 relayVersion 行（空=未知）。
+ * @param {{installed: boolean, version?: string}} existing
+ * @param {string|undefined} localVersion
+ * @returns {{kind: 'fresh'|'join'|'upgrade'|'keep', versionNote?: string}}
+ */
+export function classifyDeployment(existing, localVersion) {
+  if (existing.installed !== true) return { kind: 'fresh' };
+  const serverVersion = typeof existing.version === 'string' && existing.version.trim().length > 0 ? existing.version.trim() : undefined;
+  if (serverVersion === undefined) {
+    return { kind: 'join', versionNote: '服务器上的 dshm-relay 版本未知（极老版本没有 version 命令）：按同版本接入，不改动服务器。' };
+  }
+  const order = compareVersions(localVersion, serverVersion);
+  if (order > 0) return { kind: 'upgrade' };
+  if (order < 0) return { kind: 'keep' };
+  return { kind: 'join' };
+}
+
 /** OS families we know how to install on (system packages are not used, but the hint text differs). */
 export const SUPPORTED_OS_IDS = ['ubuntu', 'debian', 'centos', 'rhel', 'rocky', 'almalinux', 'fedora', 'alpine', 'linuxmint'];
 
 /**
  * Assess facts into a decision + plan.
  *
+ * Plan shape (consumed by engine.js, surfaced to the desktop card):
+ * - `mode`: 'fresh' | 'upgrade' (legacy flag: whether install.sh runs in upgrade mode)
+ * - `kind`: 'fresh' | 'join' | 'upgrade' | 'keep' (DD-13; decides which steps are skipped)
+ * - `publicHost`: the address the Mac tunnel must use — the server's own
+ *   `publicHost` unless the user explicitly asked to update it (AC-30 / BASIS-30)
+ * - `addressNote`: {input, server, text} when the typed address differs from the
+ *   server's publicHost and NO update was requested (AC-30)
+ * - `addressUpdate`: {pending: boolean, from, to, reason} when the user asked to
+ *   update the address (AC-31); `pending` means the engine must snapshot + reinit
+ * - `skipUpload` / `skipInstall`: join/keep without an address update
+ * - `versionNote`: why an unknown server version was treated as join
+ *
+ * 调用方：engine.stepPlan；真值：facts.existingRelay.version（`dshm-relay version`）、configText（relay.yaml）、health.hosts（healthz）。
+ *
  * @param {{facts: ReturnType<typeof parsePreflightOutput>, input: Record<string, any>, assets: {targets: string[]}}} options
  * @returns {{
  * ok: boolean,
  * mode: 'fresh'|'upgrade',
+ * kind: 'fresh'|'join'|'upgrade'|'keep',
  * arch?: string,
  * target?: string,
- * plan?: {controlPort: number, bridgeRange: {start:number,end:number}, mode: 'fresh'|'upgrade'},
+ * serverVersion?: string,
+ * localVersion?: string,
+ * hostsAtDiscover?: number,
+ * plan?: {controlPort: number, bridgeRange: {start:number,end:number}, mode: 'fresh'|'upgrade', kind: string, publicHost: string, bridgePorts?: string, addressNote?: {input: string, server: string, text: string}, addressUpdate?: {pending: boolean, from?: string, to: string, reason: string}, skipUpload: boolean, skipInstall: boolean, versionNote?: string},
  * errors: {code: string, message: string, hint?: string}[],
  * warnings: string[],
  * }}
@@ -284,29 +397,65 @@ export function assessPreflight({ facts, input, assets }) {
   if (!facts.tools.includes('curl')) warnings.push('服务器缺少 curl：本机 healthz 自检将改用 relay 二进制自身的 doctor 命令。');
   const existing = facts.existingRelay;
   const mode = existing.installed ? 'upgrade' : 'fresh';
+  const localVersion = typeof assets?.version === 'string' ? assets.version : undefined;
+  const classified = classifyDeployment(existing, localVersion);
+  const kind = classified.kind;
+  const versionNote = classified.versionNote;
+  const hostsAtDiscover = typeof existing.health?.hosts === 'number' ? existing.health.hosts : undefined;
+  const serverVersion = existing.version;
   let controlPort;
   let bridgeRange;
+  // The address the Mac tunnel must use. Fresh / address-update: what the user
+  // typed. Otherwise: whatever the server's relay.yaml says (BASIS-30).
+  let publicHost = input.host;
+  /** @type {{input: string, server: string, text: string} | undefined} */
+  let addressNote;
+  /** @type {{pending: boolean, from?: string, to: string, reason: string} | undefined} */
+  let addressUpdate;
   if (mode === 'upgrade') {
     const config = parseExistingRelayConfig(existing.configText);
     if (config === undefined) {
       errors.push({ code: 'relay/config-unreadable', message: '检测到已安装 dshm-relay，但无法读取 /etc/dshm-relay/relay.yaml', hint: '请用 root 或具备 sudo 的用户重试。' });
     } else {
-      if (config.publicHost !== undefined && config.publicHost !== input.host && input.forceReinstall !== true) {
-        errors.push({
-          code: CODES.relayHostMismatch,
-          message: '服务器上已有 dshm-relay，但配置的 publicHost 是 ' + config.publicHost + '，与本次填写的 ' + input.host + ' 不一致',
-          hint: '为保持手机已保存的服务器配置可用，升级不会更换地址。若确实要更换地址，请使用高级选项「强制重建」（会轮换证书 pin，手机需要重新扫码）。',
-        });
+      const serverHost = config.publicHost?.trim();
+      const sameAddress = serverHost === undefined || normalizeAddress(serverHost) === normalizeAddress(input.host);
+      if (input.updateAddress === true) {
+        addressUpdate = sameAddress
+          ? { pending: false, to: input.host, reason: 'already-current' }
+          : { pending: true, from: serverHost, to: input.host, reason: 'address-changed' };
+        if (addressUpdate.pending === true) {
+          warnings.push('更新对外地址：' + String(serverHost) + ' → ' + input.host + '，将重新生成 relay 证书与 secret（pin 变化，所有手机需重新扫码服务器配置，其它 Mac 需更新配置）。');
+        } else {
+          warnings.push('服务器对外地址已经是 ' + input.host + '，无需更新。');
+        }
+      } else if (sameAddress === false) {
+        addressNote = { input: input.host, server: String(serverHost), text: '你填的是 ' + input.host + '，服务器对外地址是 ' + String(serverHost) };
+        warnings.push(addressNote.text + '：已按服务器对外地址接入，服务器上的服务不改动。若服务器地址确实变了，请使用「更新对外地址」。');
       }
-      if (config.publicHost !== undefined && config.publicHost !== input.host && input.forceReinstall === true) {
-        warnings.push('服务器地址从 ' + config.publicHost + ' 变更为 ' + input.host + '：强制重建会生成新证书与 secret（pin 变化，手机需重新扫码服务器配置）。');
-      }
+      // Unless the user is updating the address, the tunnel joins with the
+      // server's verbatim publicHost — never with the typed spelling (BASIS-30:
+      // controlOrigin must stay byte-identical across Macs to avoid reconnects).
+      if (addressUpdate?.pending !== true && serverHost !== undefined) publicHost = String(serverHost);
       controlPort = config.controlPort;
       bridgeRange = config.bridgeRange;
       if (Array.isArray(facts.listeningPorts) && controlPort !== undefined && facts.listeningPorts.includes(controlPort) && existing.active !== true) {
         warnings.push('控制端口 ' + String(controlPort) + ' 已被其它进程占用，但 dshm-relay 未运行。');
       }
-      warnings.push('检测到已有 dshm-relay（' + (existing.active ? '运行中' : '未运行') + '），本次执行幂等升级：保留证书 / secret / state，仅更新二进制。');
+      const state = existing.active ? '运行中' : '未运行';
+      const online = typeof hostsAtDiscover === 'number' ? ' · 已接入 ' + String(hostsAtDiscover) + ' 台 Mac' : '';
+      if (addressUpdate?.pending === true) {
+        warnings.push('检测到已有 dshm-relay（' + state + '）' + online + '：更新对外地址会重启 relay。');
+      } else if (kind === 'join') {
+        warnings.push(
+          versionNote !== undefined
+            ? '检测到已有 dshm-relay（' + state + '）' + online + '，版本未知：不上传、不安装、不重启，直接接入。'
+            : '检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，与本机版本一致：不上传、不安装、不重启，直接接入。' + online,
+        );
+      } else if (kind === 'upgrade') {
+        warnings.push('检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，本机 v' + String(localVersion) + ' 较新：升级服务器（服务会重启，已接入的 Mac 会短暂重连）。' + online);
+      } else {
+        warnings.push('检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，比本机（v' + String(localVersion) + '）新：保持不动，本机直接接入。' + online);
+      }
     }
   } else {
     const occupied = new Set(facts.listeningPorts ?? []);
@@ -333,12 +482,41 @@ export function assessPreflight({ facts, input, assets }) {
     warnings.push('已有部署的控制端口为 ' + String(controlPort) + '，本次忽略高级选项里的 ' + String(input.controlPort) + '（升级不换端口）。');
   }
   const bridgeDisplay = bridgeRange === undefined ? undefined : String(bridgeRange.start) + '-' + String(bridgeRange.end);
+  // join/keep touch nothing on the server — unless the user asked for an address
+  // update, which needs install.sh (init --force) to run.
+  const serverUntouched = mode === 'upgrade' && kind !== 'upgrade' && addressUpdate?.pending !== true;
+  // Address update on a NEWER server still has to run install.sh (init --force);
+  // install.sh re-installs whatever `--binary` points at, so the engine swaps
+  // the uploaded (older) binary for the server's own copy first — no downgrade (AC-33).
+  const keepServerBinary = serverUntouched === false && kind === 'keep' && addressUpdate?.pending === true;
   return {
     ok: errors.length === 0,
     mode,
+    kind,
     arch,
     target: assetTarget(arch),
-    plan: errors.length === 0 ? { controlPort, bridgeRange, mode, bridgePorts: bridgeDisplay } : undefined,
+    serverVersion,
+    localVersion,
+    hostsAtDiscover,
+    plan: errors.length === 0
+      ? {
+          controlPort,
+          bridgeRange,
+          mode,
+          kind,
+          publicHost,
+          ...(serverVersion === undefined ? {} : { serverVersion }),
+          ...(localVersion === undefined ? {} : { localVersion }),
+          ...(typeof hostsAtDiscover === 'number' ? { hostsAtDiscover } : {}),
+          bridgePorts: bridgeDisplay,
+          ...(addressNote === undefined ? {} : { addressNote }),
+          ...(addressUpdate === undefined ? {} : { addressUpdate }),
+          skipUpload: serverUntouched,
+          skipInstall: serverUntouched,
+          ...(keepServerBinary ? { keepServerBinary: true } : {}),
+          ...(versionNote === undefined ? {} : { versionNote }),
+        }
+      : undefined,
     errors,
     warnings,
   };

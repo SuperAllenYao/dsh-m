@@ -15,6 +15,9 @@ import Foundation
 /// v2 (M2b-2): every payload also carries the pairing-identity fingerprint of the
 /// Mac that produced it (`CacheIdentity`); a cache from another pairing is deleted
 /// on read instead of being rendered.
+///
+/// 多 Mac（DD-05）：缓存目录按档案分区 `Caches/DSHmCache/<档案 id>/`（草稿在分区内的
+/// `Drafts/`）。同一档案 identity 不等仍按原规则重建**该档案的**分区，不碰别的档案。
 enum CacheSchema {
     static let version = 2
  /// Display TTL: a snapshot older than this is still shown but marked stale.
@@ -42,17 +45,40 @@ enum CacheIdentity {
         return String(CacheIO.stableHash(raw).prefix(16))
     }
 
- /// Fingerprint of the currently persisted pairing, or nil when unpaired.
- /// Production reads the existing `CredentialStore` (Keychain / simulator
- /// fallback file) directly, so the cache layer needs no `LinkService` reference
- /// during view-model `init`; tests inject their own provider.
-    static func current(loadCredentials: () -> PairingCredentials? = { CredentialStore().load() }) -> String? {
+ /// 按一份凭据算指纹（多 Mac：每个档案各算各的）。
+    static func make(credentials: PairingCredentials) -> String {
+        make(leafPin: credentials.leafPin, keyId: credentials.keyId)
+    }
+
+ /// 按档案算指纹。写：绑定该档案的 cache store 在 save 时；读：同 store 在 load 时校验。
+    static func make(profile: MacProfile) -> String {
+        make(credentials: profile.credentials)
+    }
+
+ /// 旧单槽入口（薄封装）：「当前档案」的指纹；没有档案（未配对）时退回旧的
+ /// 单条凭据。迁移出来的第 1 个档案 = 旧凭据副本，leafPin / keyId 相同，指纹不变。
+ /// Production resolves the current profile through `MacProfileStore.shared`, so the
+ /// cache layer needs no `LinkService` reference during view-model `init`; tests
+ /// inject their own provider.
+ // TODO(IMP-4/6/7): 迁移到档案分区后删除
+    static func current(
+        loadCredentials: () -> PairingCredentials? = {
+            MacProfileStore.shared.current?.credentials ?? CredentialStore().load()
+        }
+    ) -> String? {
         guard let credentials = loadCredentials() else { return nil }
-        return make(leafPin: credentials.leafPin, keyId: credentials.keyId)
+        return make(credentials: credentials)
     }
 }
 
 enum CacheIO {
+    /// 「当前档案 id」的解析入口（分区目录按它定位）。默认读 `MacProfileStore.shared`
+    ///（首次访问会触发首启迁移，之后是内存读）；测试可替换。
+    static var currentProfileId: () -> UUID? = { MacProfileStore.shared.current?.id }
+
+    /// 测试注入：非 nil 时 `cacheRoot` 直接返回它，所有分区目录都落在它下面。
+    static var cacheRootOverride: URL?
+
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
@@ -65,10 +91,46 @@ enum CacheIO {
         return decoder
     }()
 
-    static func defaultDirectory(fileManager: FileManager = .default) -> URL {
+    /// `Caches/DSHmCache`：所有档案分区的父目录（旧版的扁平缓存也曾直接放这里）。
+    /// 读：设置页统计缓存大小；写：迁移时把旧内容从这里搬进分区。
+    static func cacheRoot(fileManager: FileManager = .default) -> URL {
+        if let cacheRootOverride { return cacheRootOverride }
         let base = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         return base.appendingPathComponent("DSHmCache", isDirectory: true)
+    }
+
+    /// 档案分区 `Caches/DSHmCache/<档案 id>/`（DD-05）。写：该档案的列表 / 窗口缓存；
+    /// 读：同档案冷启动。
+    static func partitionDirectory(for profileId: UUID, fileManager: FileManager = .default) -> URL {
+        partitionDirectory(for: profileId, cacheRoot: cacheRoot(fileManager: fileManager))
+    }
+
+    /// 同上，根目录由调用方给定（`MacProfileStore` 注入了 cacheRoot 时用）。
+    static func partitionDirectory(for profileId: UUID, cacheRoot: URL) -> URL {
+        cacheRoot.appendingPathComponent(profileId.uuidString, isDirectory: true)
+    }
+
+    /// 档案草稿目录 `<分区>/Drafts/`（`DraftStore` 落盘处；随分区一起删）。
+    static func draftsDirectory(for profileId: UUID, fileManager: FileManager = .default) -> URL {
+        partitionDirectory(for: profileId, fileManager: fileManager)
+            .appendingPathComponent("Drafts", isDirectory: true)
+    }
+
+    /// 删掉一个档案的分区（含草稿）。解绑（`MacProfileStore.purgeUserData`）调；
+    /// 目录不存在时无事。
+    static func removePartition(for profileId: UUID, cacheRoot: URL) {
+        try? FileManager.default.removeItem(at: partitionDirectory(for: profileId, cacheRoot: cacheRoot))
+    }
+
+    /// 旧单槽入口（薄封装）：「当前档案」的分区目录；没有档案时退回旧的全局根目录
+    ///（未配对状态下的行为与旧版一致）。既有 `SessionListCacheStore()` /
+    /// `SessionWindowCacheStore()` / `DraftStore()` 默认参数都走它，不必改调用点。
+ // TODO(IMP-4/6/7): 迁移到档案分区后删除
+    static func defaultDirectory(fileManager: FileManager = .default) -> URL {
+        let root = cacheRoot(fileManager: fileManager)
+        guard let profileId = currentProfileId() else { return root }
+        return partitionDirectory(for: profileId, cacheRoot: root)
     }
 
     @discardableResult

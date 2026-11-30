@@ -548,14 +548,15 @@ struct SettingsView: View {
     }
 
     private func refreshCacheSize() {
-        cacheBytes = Self.directorySize(at: CacheIO.defaultDirectory())
+        cacheBytes = Self.directorySize(at: CacheIO.cacheRoot())
     }
 
  /// Removes every file in `Caches/DSHmCache` (list snapshot + render snapshot +
- /// session-window snapshots). Pairing credentials (Keychain) and UserDefaults
- /// settings are untouched; these caches are accelerators and reload from the Mac.
+ /// session-window snapshots, across every Mac partition). Pairing credentials
+ /// (Keychain) and UserDefaults settings are untouched; these caches are
+ /// accelerators and reload from the Mac.
     private func clearLocalCache() {
-        let directory = CacheIO.defaultDirectory()
+        let directory = CacheIO.cacheRoot()
         if let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             for url in items {
                 CacheIO.remove(url)
