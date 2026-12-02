@@ -305,11 +305,17 @@ final class MacProfileController {
     func switchTo(id: UUID) {
         guard let target = store.profile(id: id) else { return }
         guard target.id != current?.id else { return }
+        #if DEBUG
+        ScrollRestoreDebugLog.log("SWITCH-ENTER from=\(current?.id.uuidString ?? "nil") to=\(target.id.uuidString)")
+        #endif
         onSaveScrollPosition?()
         onCurrentWillChange?(target)
         link.bind(profile: target)
         syncFromStore()
         onCurrentDidChange?(current)
+        #if DEBUG
+        ScrollRestoreDebugLog.log("SWITCH-DONE current=\(current?.id.uuidString ?? "nil")")
+        #endif
         probe.markOffline(target.id)
         beginTransition()
         if isForeground { probeNonCurrentProfiles() }

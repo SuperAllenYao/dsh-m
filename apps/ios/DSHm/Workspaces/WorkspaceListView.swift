@@ -124,6 +124,10 @@ struct WorkspaceListView: View {
             viewModel.applyLiveSessionRunning()
             // 多 Mac（DD-04）：切换前 controller 同步调这个回调，按旧 `current.id` 记住滚动位置。
             app.macController.onSaveScrollPosition = { [weak controller = app.macController] in
+                let live = listGeometry.scrollView?.contentOffset.y
+                #if DEBUG
+                ScrollRestoreDebugLog.log("SAVE profile=\(controller?.current?.id.uuidString ?? "nil") cached=\(listGeometry.scrollOffset) liveUIScrollView=\(String(describing: live)) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+                #endif
                 viewModel.rememberScrollOffset(listGeometry.scrollOffset, for: controller?.current?.id)
             }
             // Edge-swipe back has no back-button hook: its flush runs in the
@@ -149,9 +153,57 @@ struct WorkspaceListView: View {
             guard let previous, previous.id == newId else { return }
             viewModel.profileDidChange(to: previous)
             let restore = viewModel.rememberedScrollOffset(for: newId)
+            #if DEBUG
+            ScrollRestoreDebugLog.log("RESTORE-PLAN profile=\(newId?.uuidString ?? "nil") restore=\(String(describing: restore)) cachedNow=\(listGeometry.scrollOffset)")
+            #endif
+            guard let restore, let targetId = newId else { return }
+            // DEF-023：恢复不再按固定延时一次落地。切回瞬间列表还在过渡布局（底部横幅 / 工具栏未就位、
+            // 视口比稳定态高；含置顶 / 草稿时内容高度还会单帧闪变），此刻靠近内容末尾的目标会被 UIKit 截小
+            // 且之后不再补滚。改为：等 120ms（交叉淡入起效）后逐帧按**当前**几何判定（`ScrollRestorePlanner`），
+            // 几何连续 ≥2 帧不变且目标在可滚范围内才落地，否则下一帧再试（有上限）；
+            // 期间档案又变了（快速连续切换）则放弃本次。
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 120_000_000)
-                if let restore { scrollPosition.scrollTo(y: restore) }
+                var attempt = 0
+                var lastGeometry: ScrollRestorePlanner.Geometry?
+                var stableFrames = 0
+                while app.macController.current?.id == targetId {
+                    let decision: ScrollRestorePlanner.Decision
+                    if let scrollView = listGeometry.scrollView {
+                        let geometry = ScrollRestorePlanner.Geometry(
+                            contentHeight: scrollView.contentSize.height,
+                            boundsHeight: scrollView.bounds.height,
+                            insetTop: scrollView.adjustedContentInset.top,
+                            insetBottom: scrollView.adjustedContentInset.bottom
+                        )
+                        stableFrames = (geometry == lastGeometry) ? stableFrames + 1 : 1
+                        lastGeometry = geometry
+                        decision = ScrollRestorePlanner.decision(
+                            targetY: restore, geometry: geometry, stableFrames: stableFrames, attempt: attempt
+                        )
+                    } else {
+                        // 没拿到底层滚动视图（无几何可判）→ 沿用旧行为：直接落地一次，不再重试。
+                        decision = .apply(y: restore)
+                    }
+                    #if DEBUG
+                    ScrollRestoreDebugLog.log("RESTORE-STEP profile=\(targetId.uuidString) attempt=\(attempt) stable=\(stableFrames) decision=\(decision) target=\(restore) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+                    #endif
+                    switch decision {
+                    case .apply(let y):
+                        var instant = Transaction()
+                        instant.disablesAnimations = true
+                        withTransaction(instant) { scrollPosition.scrollTo(y: y) }
+                        return
+                    case .giveUp:
+                        #if DEBUG
+                        ScrollRestoreDebugLog.log("RESTORE-GIVEUP profile=\(targetId.uuidString) target=\(restore)")
+                        #endif
+                        return
+                    case .retry:
+                        attempt += 1
+                        try? await Task.sleep(nanoseconds: 16_000_000)
+                    }
+                }
             }
         }
         // 改名弹窗（AC-23，稿 #rename）：系统 alert + TextField；空 / 超 30 字不能保存（DEF-016：提示进正文、「保存」禁用），
@@ -525,7 +577,12 @@ struct WorkspaceListView: View {
             }
         }
         .menuIndicator(.hidden)
-        .simultaneousGesture(TapGesture().onEnded { controller.menuDidOpen() })
+        .simultaneousGesture(TapGesture().onEnded {
+            #if DEBUG
+            ScrollRestoreDebugLog.log("MENU-TAP header cachedOffset=\(listGeometry.scrollOffset) live=\(String(describing: listGeometry.scrollView?.contentOffset.y)) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+            #endif
+            controller.menuDidOpen()
+        })
         // DEF-015：读标签实测宽度，推算菜单项标题可用宽度（机型自适应）。
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if abs(width - macMenuLabelWidth) > 0.5 { macMenuLabelWidth = width }
@@ -1748,6 +1805,9 @@ struct WorkspaceListView: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y
         } action: { oldValue, newValue in
+            #if DEBUG
+            ScrollRestoreDebugLog.log("GEOM old=\(oldValue) new=\(newValue) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+            #endif
             listGeometry.scrollOffset = newValue
             // 真实纵向滚动（>4pt）才收起已展开的左滑；横向拖拽不改 contentOffset，
             // 所以不会再把用户刚滑出的按钮抢走（真机缺陷）。
@@ -3391,6 +3451,14 @@ final class SessionListGeometry {
     var ghostStartScale: CGFloat?
     /// 探针真值：归位卡当帧缩放（无归位卡或无动画时恒为 1）。
     var restoredScale: CGFloat = 1
+
+    #if DEBUG
+    /// DEF-023 定位探针：底层滚动视图的内嵌 / 内容 / 视口几何（与 `contentOffset` 对照坐标系）。
+    static func dbgGeom(_ scrollView: UIScrollView?) -> String {
+        guard let scrollView else { return "scrollView=nil" }
+        return "insetTop=\(scrollView.adjustedContentInset.top) insetBottom=\(scrollView.adjustedContentInset.bottom) contentH=\(scrollView.contentSize.height) boundsH=\(scrollView.bounds.height) contentOffsetY=\(scrollView.contentOffset.y)"
+    }
+    #endif
 }
 
 /// 会话卡片（v5 02）：标题 / 最近提问时间 / 运行点 + 状态 / 审批徽标。
