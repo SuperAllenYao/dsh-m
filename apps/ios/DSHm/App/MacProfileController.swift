@@ -53,6 +53,11 @@ enum MacProfileTexts {
     static let needsRepair = L10n.t("需要重新配对")
     static let unpairedWord = L10n.t("未配对")
     static func reconnecting(_ attempt: Int) -> String { L10n.f("重连中·%lld", attempt) }
+    /// 改名弹窗的校验口径（AC-23 / DEF-016）。正文里的静态规则行（AMEND A-6：系统 alert 正文呈现后不可变，稿 #rename 的
+    /// 动态红字提示做不到，改为固定一行规则 + 「保存」按 `renameValidation` 禁用）；两个原因串只作校验词汇，不再上屏。
+    static let renameRule = L10n.t("名字须为 1–30 个字")
+    static let renameEmpty = L10n.t("名字不能为空")
+    static let renameTooLong = L10n.t("最多 30 个字")
 
     static let justNow = L10n.t("刚刚")
     static func minutesAgo(_ n: Int) -> String { L10n.f("%lld 分钟前", n) }
@@ -189,6 +194,17 @@ final class MacProfileController {
     private(set) var isTransitioning = false
     /// 有档案时配对页以 sheet 呈现（AC-14）；无档案时 RootView 整页显示、不用这个标记。
     private(set) var showPairingSheet = false
+    /// 配对面板由谁呈现（DEF-014）。设置页自己在场时根层的 sheet 呈现不了（会被延迟到设置收起之后），
+    /// 所以从设置页进入的配对由 `SettingsView` 叠在自己上面呈现；其余入口（头部菜单「添加 Mac…」、
+    /// 横幅「重新配对」、`AppModel`）仍由 RootView 呈现。两处绑定互斥，同一时刻只有一处会弹。
+    enum PairingSheetOrigin: Equatable {
+        case root
+        case settings
+    }
+    private(set) var pairingSheetOrigin: PairingSheetOrigin = .root
+    /// 配对成功计数（每次 `didPair` 成功 +1）。`SettingsView` 用它区分「面板因配对成功收起」与「用户取消」：
+    /// 前者连设置一起收起回列表看「已添加」提示（稿 #add-success），后者留在设置（TC-14 / TC-27）。
+    private(set) var pairingSuccessCount = 0
     /// 解绑请求进行中（最多 8 秒）；界面据此禁用重复操作 / 显示进度。
     private(set) var isUnpairing = false
 
@@ -303,8 +319,10 @@ final class MacProfileController {
 
     /// 「添加 Mac…」「重新配对」入口（IMP-7 的菜单 / 设置 / 横幅）：有档案 → 置 sheet 标记（AC-14）；无档案时
     /// 配对页本来就在，标记不起作用。同时清掉上一次的结果卡片。
-    func addMac() {
+    /// `from`（DEF-014）：从设置页进入传 `.settings`，面板由设置页叠放呈现、取消后留在设置；其余入口默认 `.root`。
+    func addMac(from origin: PairingSheetOrigin = .root) {
         pairingOutcome = nil
+        pairingSheetOrigin = origin
         showPairingSheet = true
         menuDidOpen()
     }
@@ -338,7 +356,7 @@ final class MacProfileController {
             }
             let merged = store.profile(id: existing.id) ?? existing
             if wasNeedsRepair {
-                showPairingSheet = false
+                closePairingSheetAfterSuccess()
                 pairingOutcome = nil
                 if existing.id == current?.id {
                     // 当前这台重新配对：凭据已换，重绑即重连（switchTo 对 current 是 no-op）。
@@ -377,7 +395,7 @@ final class MacProfileController {
         onCurrentWillChange?(profile)
         link.bind(profile: profile)
         syncFromStore()
-        showPairingSheet = false
+        closePairingSheetAfterSuccess()
         pairingOutcome = nil
         showToast(MacToast(kind: .added, text: Texts.added(profile.displayName)))
         onCurrentDidChange?(current)
@@ -410,7 +428,7 @@ final class MacProfileController {
         case .rejected:
             break
         case .duplicate:
-            showPairingSheet = false
+            closePairingSheetAfterSuccess()
             if let id = outcome.profileId { switchTo(id: id) }
         }
     }
@@ -418,6 +436,13 @@ final class MacProfileController {
     /// 结果卡片的「取消」：收起面板，什么都不改。
     func cancelPairingOutcome() {
         dismissPairingSheet()
+    }
+
+    /// 配对成功收面板（新建 / 修复 / 「切换到它」）：与用户取消（`dismissPairingSheet`）区分开，
+    /// `SettingsView` 据此决定是否连设置一起收起（DEF-014）。
+    private func closePairingSheetAfterSuccess() {
+        pairingSuccessCount += 1
+        showPairingSheet = false
     }
 
     // MARK: - 改名
@@ -429,13 +454,22 @@ final class MacProfileController {
         guard store.profile(id: id) != nil else { return false }
         let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmed {
-            guard !trimmed.isEmpty, trimmed.count <= 30 else { return false }
+            guard Self.renameValidation(trimmed) == nil else { return false }
         }
         store.update(id: id) { profile in
             profile.alias = trimmed
         }
         syncFromStore()
         return true
+    }
+
+    /// 改名输入校验（AC-23 / DEF-016，稿 #rename）：trim 后为空 → 「名字不能为空」；超过 30 字 → 「最多 30 个字」；
+    /// 否则 nil = 可保存。弹窗的「保存」按钮态与提示文案都读它（纯函数，单测直接调）。
+    nonisolated static func renameValidation(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return MacProfileTexts.renameEmpty }
+        if trimmed.count > 30 { return MacProfileTexts.renameTooLong }
+        return nil
     }
 
     // MARK: - 解绑
@@ -551,23 +585,51 @@ final class MacProfileController {
         store.profile(id: profile.id)?.displayName ?? profile.displayName
     }
 
-    /// 状态词（DEC-16）：当前这台按连接状态细分（重连中·N），其它地方一律「连接中」；
+    /// 状态词（DEC-16 / DD-17）：当前这台按「档案 outcome + 当前轮 reason」决定，不再有「重连中·N」；
     /// 非当前档案只有 在线 / 已断开（从未在线：离线）；`needsRepair` 一律「需要重新配对」。
     func statusWord(for profile: MacProfile) -> String {
         let fresh = store.profile(id: profile.id) ?? profile
         if fresh.lastOutcome == .needsRepair { return Texts.needsRepair }
         if fresh.id == current?.id {
-            switch link.phase {
-            case .connected: return Texts.online
-            case .connecting: return Texts.connecting
-            case .reconnecting(let attempt): return Texts.reconnecting(attempt)
-            case .disconnected: return Texts.disconnected
-            case .needsRepair: return Texts.needsRepair
-            case .unpaired: return Texts.unpairedWord
-            }
+            return Self.currentStatusWord(phase: link.phase, outcome: fresh.lastOutcome, roundReason: link.activeRoundReason)
         }
         if probe.isOnline(fresh.id) { return Texts.online }
         return fresh.lastSeenAt == nil ? Texts.offline : Texts.disconnected
+    }
+
+    /// 当前这台在飞的轮次是否向用户呈现「连接中」（DD-17）：只有首轮（绑定 / 切换 / 冷启动后的第一次尝试）
+    /// 与用户主动点「重连」起的轮（reason `manual`）；其它轮（backoff / sceneActive / pageEnter / pathChange）
+    /// 进行中不改档案状态。档案还是 `never`（首轮尚未结束，哪怕被前台 / 进页请求重起）也算「连接中」。
+    /// 头部胶囊 / 菜单状态点 / 底部横幅共用这一个判定。
+    var currentConnectingRound: Bool {
+        guard let current, link.phase.isBusy else { return false }
+        let outcome = store.profile(id: current.id)?.lastOutcome ?? current.lastOutcome
+        return Self.isConnectingRound(reason: link.activeRoundReason, outcome: outcome)
+    }
+
+    /// `needsRepair` 永远不是「连接中」（优先于一切：Mac 离线时冷启动仍显示「需要重新配对」）。
+    nonisolated static func isConnectingRound(reason: String?, outcome: MacProfileOutcome) -> Bool {
+        guard outcome != .needsRepair else { return false }
+        return reason == "manual" || outcome == .never
+    }
+
+    /// 当前这台的状态词（纯函数，单测直接调；`needsRepair` 由调用方先行分流）。已连上 → 在线；未绑定 → 未配对；
+    /// 轮次进行中：「连接中」类轮 → 连接中，其它轮按档案结果（online → 在线，否则已断开，DD-17 不改状态）；
+    /// 空闲（手动断开 / 相位已断开）→ 已断开。
+    nonisolated static func currentStatusWord(
+        phase: LinkService.Phase,
+        outcome: MacProfileOutcome,
+        roundReason: String?
+    ) -> String {
+        if outcome == .needsRepair { return Texts.needsRepair }
+        if phase.isConnected { return Texts.online }
+        if case .needsRepair = phase { return Texts.needsRepair }
+        if case .unpaired = phase { return Texts.unpairedWord }
+        if phase.isBusy {
+            if isConnectingRound(reason: roundReason, outcome: outcome) { return Texts.connecting }
+            return outcome == .online ? Texts.online : Texts.disconnected
+        }
+        return Texts.disconnected
     }
 
     /// 最近在线的相对时间（「刚刚」「3 天前」…）；从未在线或 `needsRepair` 为 nil（DEC-16：被撤销的不显示时间）。

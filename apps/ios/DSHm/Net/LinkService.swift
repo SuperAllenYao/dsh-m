@@ -142,6 +142,13 @@ final class LinkService: ObservableObject {
     private var roundTrace: String?
  /// 本轮触发原因（pageEnter/sceneActive/pathChange/backoff/manual）。
     private var pendingRoundReason = "manual"
+ /// DD-17：在飞 / 已排定轮次的触发原因，界面层按「档案 outcome + 本值」决定头部状态词与横幅：
+ /// `manual`（首轮 / 用户主动重连）才是「连接中」，其它轮进行中不改档案状态。
+ /// 生命周期：`startConnecting` / `reconnectNow` / `scheduleReconnect` 在排定轮次时预置（不等轮次真正开始），
+ /// `connectOnce` 轮起点按 `pendingRoundReason` 同步一次，出口仅当仍是本轮原因时清空；
+ /// 手动断开 / 解绑清空。nil 与 backoff 对界面等价（都不是「连接中」）。
+ /// 轮次走单测 seam `connectRoundForTesting` 时不经过 `connectOnce`，本值由排定方预置的值保持。
+    @Published private(set) var activeRoundReason: String?
  /// 本轮失败候选明细（`round.end.failures`，字段 role/kind/errorClass/ms）。
     private var roundFailureDetails: [[String: Any]] = []
  /// 本轮失败过的不同候选（origin 键）；`multiCandidateFail` 按「候选数 ≥2」判定，
@@ -1043,6 +1050,7 @@ final class LinkService: ObservableObject {
         boundProfileId = nil
         manuallyDisconnected = false
         lastErrorText = nil
+        activeRoundReason = nil
         phase = .unpaired
     }
 
@@ -1096,8 +1104,10 @@ final class LinkService: ObservableObject {
     }
 
     /// 把连接结果写回绑定档案（AC-04 / AC-12 / AC-24 的真值：`lastOutcome`，连接成功同时写 `lastSeenAt`）。
-    /// 状态迁移（设计 §4）：成功 → `online`；全部候选拒绝 → `needsRepair`；
-    /// `disconnected` 只从 `online` 迁入（`never` / `needsRepair` 不被断开覆盖）。未绑定时无事。
+    /// 状态迁移（设计 §4 / DD-17）：成功 → `online`；全部候选拒绝 → `needsRepair`；
+    /// `disconnected` 从 `never` / `online` / `disconnected` 迁入（首轮失败 `connecting → disconnected`、
+    /// 断开检测后第一轮自动重试失败 `online → disconnected`、手动断开立即 disconnected）；
+    /// 已处于 `needsRepair` 的档案不被超时 / 传输失败覆盖。未绑定时无事。
     func recordProfileOutcome(_ outcome: MacProfileOutcome) {
         guard let id = boundProfileId else { return }
         recordProfileOutcome(outcome, for: id)
@@ -1105,7 +1115,7 @@ final class LinkService: ObservableObject {
 
     /// 指定档案版本（token 广播 / 补报给**非当前**档案置 `needsRepair` 时用；规则同上）。
     func recordProfileOutcome(_ outcome: MacProfileOutcome, for id: UUID) {
-        if outcome == .disconnected, let profile = profileStore.profile(id: id), profile.lastOutcome != .online {
+        if outcome == .disconnected, let profile = profileStore.profile(id: id), profile.lastOutcome == .needsRepair {
             return
         }
         profileStore.update(id: id) { profile in
@@ -1475,6 +1485,8 @@ final class LinkService: ObservableObject {
  // 显式发起连接：丢弃旧的补轮请求（DD-14），由本次轮次负责。
         needsFollowUpRound = false
         connectTask?.cancel()
+ // DD-17：首轮（绑定 / 切换 / 冷启动 / 配对完成）对界面呈现「连接中」；在飞轮次不重启时不动上面的原因。
+        activeRoundReason = "manual"
         spawnConnectRound()
     }
 
@@ -1493,9 +1505,6 @@ final class LinkService: ObservableObject {
 
     func reconnectNow(reason: String = "manual") {
         guard credentials != nil else { return }
- // netlog T-02：记录本轮触发原因（pageEnter/sceneActive/pathChange/manual），
- // 由下一次 `connectOnce` 消费到 `round.start.reason`。
-        pendingRoundReason = reason
  // task-2: page enter + scenePhase + path change can all request a reconnect
  // in the same few milliseconds; restarting a just-started round would cancel
  // the candidate that is about to win. (An explicit user retry after a long
@@ -1505,6 +1514,13 @@ final class LinkService: ObservableObject {
             return
         }
         lastReconnectRequestAt = Date()
+ // netlog T-02：记录本轮触发原因（pageEnter/sceneActive/pathChange/manual），
+ // 由下一次 `connectOnce` 消费到 `round.start.reason`。
+ // DD-17：放在去抖之后——被去抖掉的请求不得改写在飞轮次的原因（在飞轮次尚未消费时会把
+ // 用户主动重连的 `manual` 改成 sceneActive，界面层据此判定「连接中」）。
+        pendingRoundReason = reason
+ // DD-17：立即对界面可见（不等轮次真正开始，避免「已断开 → 连接中」之间闪一帧）。
+        activeRoundReason = reason
         retryTask?.cancel()
         retryTask = nil
         attempt = 0
@@ -1914,6 +1930,9 @@ final class LinkService: ObservableObject {
         apiTokenRenewalTask?.cancel()
         apiTokenRenewalTask = nil
         manuallyDisconnected = true
+ // DD-17：手动断开不起任何轮、不后台重试（守卫 `!manuallyDisconnected`），档案立即 `disconnected`；
+ // 在飞轮次一并作废，直到点「重连」走 `reconnectNow`（清标志）或重新绑定。
+        activeRoundReason = nil
         phase = .disconnected
         recordProfileOutcome(.disconnected)
     }
@@ -1929,6 +1948,8 @@ final class LinkService: ObservableObject {
         guard credentials != nil, !manuallyDisconnected else { return }
  // netlog T-02：退避触发的下一轮记为 backoff（`round.start.reason`）。
         pendingRoundReason = "backoff"
+ // DD-17：退避轮不是「连接中」类轮——等待与在飞期间界面按档案结果呈现（已断开 / 在线），不翻成「连接中」。
+        activeRoundReason = "backoff"
         retryTask?.cancel()
         attempt += 1
  // Any scheduled round is visible: the silent resume window is over.
@@ -1949,8 +1970,10 @@ final class LinkService: ObservableObject {
             bootWindow: bootWindow
         ))
         phase = .reconnecting(attempt: attemptNumber)
- // 可见重连 = 这台 Mac 从「在线」掉线了（AC-04 / AC-24：状态词与最近在线时间按档案记）。
-        recordProfileOutcome(.disconnected)
+ // DD-17：这里**不**写档案 `disconnected`。本函数既在轮次失败出口调用，也在传输丢失瞬间
+ //（P1 lost / mux 关闭）与 DD-14 补轮调用；设计要求「断开瞬间不改状态，第一轮自动重试失败才
+ // 判已断开」，档案写入只在 `connectOnce` 的轮次失败出口（`roundFailureSummary` 同一时点）。
+ // `online` 的 Mac 在第一轮自动重试期间仍显示「在线」、不出横幅，靠的就是这一点。
         let generation = connectionGeneration
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayMs * 1_000_000))
@@ -2018,6 +2041,10 @@ final class LinkService: ObservableObject {
  // 之后本轮的握手/鉴权/upgrade/unary 都从这里取值透传给 Mac。
         let roundReason = pendingRoundReason
         pendingRoundReason = "manual"
+        activeRoundReason = roundReason
+ // DD-17：轮次出口把本轮原因清掉——仅当它仍是本轮的（出口里 `scheduleReconnect()` 已换成 backoff、或被
+ // `reconnectNow` / `disconnect` / `bind` 换成新值时不碰，避免旧轮次的收尾覆盖新轮次的原因）。
+        defer { if activeRoundReason == roundReason { activeRoundReason = nil } }
         let trace = RoundTrace.next()
         roundTrace = trace
         roundFailureDetails.removeAll()
@@ -2626,6 +2653,12 @@ final class LinkService: ObservableObject {
  // One-line, actionable reason (cross-network req 4): the list banner shows
  // `statusDetail`, so it must never be empty or a generic 「重连中」.
         lastErrorText = Self.roundFailureSummary(classes: failureClasses, details: failures)
+ // DD-17（DEC-26）：一轮以超时 / 传输失败结束 = 判「已断开」的时点——把档案写成 `disconnected`
+ //（首轮 `never → disconnected`、断开后第一轮自动重试失败 `online → disconnected`；
+ // 已是 `needsRepair` 的档案由 `recordProfileOutcome` 内部守卫保护、不被覆盖）。
+ // 之后 `scheduleReconnect()` 按现有退避在后台继续尝试，期间档案保持 `disconnected`，
+ // 任一轮成功 → `noteProfileConnected()` 写回 `online`。
+        recordProfileOutcome(.disconnected)
         linkDebug("round: all candidates failed classes=[" + failureClasses.map(\.rawValue).joined(separator: ",") + "]")
  // Remember a different starting origin for the next round so a dead
  // address does not always head the list.

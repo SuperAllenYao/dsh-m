@@ -38,6 +38,8 @@ struct SettingsView: View {
     @State private var renameDraft = ""
     /// 解绑确认弹窗目标（稿 #unpair / #unpair-offline-confirm / #unpair-repair-confirm）。
     @State private var unpairTarget: MacProfile?
+    /// DEF-014：设置页叠放的配对面板打开时的「配对成功计数」，收起时与当前值比较，不同 = 这次是配对成功。
+    @State private var pairingSuccessCountAtOpen = 0
     /// 改名提示（视图自己计时约 3 秒）。
     @State private var localToast: String?
     @State private var localToastTask: Task<Void, Never>?
@@ -88,6 +90,24 @@ struct SettingsView: View {
                 relayEntries = RelayConfigStore.loadList()
             }
         }
+        // DEF-014：从设置页「添加 Mac」/ 详情「重新配对」进入的配对面板由设置页自己叠放呈现——根层（RootView）的 sheet
+        // 在设置 sheet 在场时呈现不了，只会等设置收起后才弹。取消 / 下拉 → 留在设置（TC-14 / TC-27）；
+        // 配对成功 → 面板收起后连设置一起收起，回列表看「已添加」提示（稿 #add-success）。
+        .sheet(isPresented: settingsPairingSheetPresented, onDismiss: {
+            if app.macController.pairingSheetOrigin == .settings,
+               app.macController.pairingSuccessCount != pairingSuccessCountAtOpen {
+                dismiss()
+            }
+        }) {
+            PairingView()
+                .environmentObject(app)
+        }
+        .onChange(of: app.macController.showPairingSheet) { _, shown in
+            // 面板打开那一刻记下成功计数，收起时据此区分「配对成功」与「取消」。
+            if shown, app.macController.pairingSheetOrigin == .settings {
+                pairingSuccessCountAtOpen = app.macController.pairingSuccessCount
+            }
+        }
         .onAppear {
             relayEntries = RelayConfigStore.loadList()
         }
@@ -103,7 +123,7 @@ struct SettingsView: View {
             macPath = [route]
         }
         #endif
-        // 改名弹窗（AC-23，稿 #rename）：与列表页「···」里那个同一套。
+        // 改名弹窗（AC-23，稿 #rename）：与列表页「···」里那个同一套（DEF-016：空 / 超 30 字提示进正文、「保存」禁用）。
         .alert(
             L10n.t("给这台 Mac 起个名字"),
             isPresented: Binding(
@@ -121,9 +141,10 @@ struct SettingsView: View {
                     .accessibilityIdentifier("rename-restore")
             }
             Button(L10n.t("保存")) { saveRename(profile) }
+                .disabled(!MacSwitcherPresentation.renameSaveEnabled(renameDraft))
                 .accessibilityIdentifier("rename-save")
         } message: { _ in
-            Text(L10n.t("只在这台手机上显示，不会改变 Mac 的电脑名。"))
+            MacSwitcherPresentation.renameAlertMessage()
         }
         // 解绑确认（AC-19）：选型读 `controller.unpairConfirmationKind(for:)`，确认调 `controller.unpair(id:)`。
         .alert(
@@ -160,10 +181,27 @@ struct SettingsView: View {
         .animation(.easeInOut(duration: 0.2), value: localToast)
     }
 
+    /// DEF-014：设置页叠放的配对面板的呈现绑定——控制器说「显示」、确实有档案、且来源是设置页（其余来源仍由
+    /// RootView 呈现，两处绑定互斥）；用户下拉 / 点取消时经 `dismissPairingSheet()` 只收面板、不动当前连接。
+    private var settingsPairingSheetPresented: Binding<Bool> {
+        Binding(
+            get: {
+                let controller = app.macController
+                return controller.showPairingSheet
+                    && controller.pairingSheetOrigin == .settings
+                    && !controller.profiles.isEmpty
+            },
+            set: { presented in
+                if !presented { app.macController.dismissPairingSheet() }
+            }
+        )
+    }
+
  // MARK: - Mac（AC-24 / DEC-19，稿 #settings #settings-single）
 
     /// 顶部「Mac」分组：读 `controller.profiles`（每台一行：当前打勾 + 状态点 + 名字 + 尾注）、档案数
-    /// （只有一台时多一句引导，稿 #settings-single）；下方「添加 Mac」走配对 sheet（`controller.addMac()`）。
+    /// （只有一台时多一句引导，稿 #settings-single）；下方「添加 Mac」走配对 sheet（`controller.addMac(from: .settings)`，
+    /// 由本页叠放呈现，DEF-014）。
     /// 原顶部的「连接」分组与连接诊断移入每台的详情页（`MacDetailView`）。
     private var macSection: some View {
         let controller = app.macController
@@ -186,7 +224,8 @@ struct SettingsView: View {
                     .strokeBorder(Theme.Palette.border, lineWidth: 1)
             )
             Button {
-                controller.addMac()
+                // DEF-014：面板由设置页叠放呈现，取消后回到这里。
+                controller.addMac(from: .settings)
             } label: {
                 HStack(spacing: Theme.Spacing.s) {
                     Image(systemName: "plus")
@@ -684,7 +723,8 @@ struct MacRowView: View {
             isCurrent: isCurrent,
             phase: app.link.phase,
             probeOnline: controller.probeOnline.contains(profile.id),
-            lastOutcome: profile.lastOutcome
+            lastOutcome: profile.lastOutcome,
+            isConnectingRound: isCurrent && controller.currentConnectingRound
         )
         let computer = profile.computerName.flatMap { $0.isEmpty ? nil : $0 }
         return HStack(spacing: 10) {
@@ -802,7 +842,8 @@ struct MacDetailView: View {
             isCurrent: isCurrent,
             phase: app.link.phase,
             probeOnline: controller.probeOnline.contains(profile.id),
-            lastOutcome: profile.lastOutcome
+            lastOutcome: profile.lastOutcome,
+            isConnectingRound: isCurrent && controller.currentConnectingRound
         )
         SectionLabel(text: "Mac")
         VStack(spacing: 0) {
@@ -866,7 +907,8 @@ struct MacDetailView: View {
             .accessibilityIdentifier("mac-detail-switch")
         } else if needsRepair {
             Button {
-                controller.addMac()
+                // DEF-014：面板由设置页叠放呈现（同「添加 Mac」）；先出详情页，让面板盖在设置首页上。
+                controller.addMac(from: .settings)
                 dismiss()
             } label: {
                 Text(L10n.t("重新配对"))

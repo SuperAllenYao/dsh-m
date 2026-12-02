@@ -92,10 +92,15 @@ struct RootView: View {
     }
 
  /// 多 Mac：配对面板的呈现绑定——控制器说「显示」且确实有档案（无档案时是整页）才弹 sheet；
+ /// 来源是设置页时由 `SettingsView` 自己叠放呈现（DEF-014：设置 sheet 在场时根层 sheet 呈现不了），这里不弹；
  /// 用户下拉 / 点取消时经 `dismissPairingSheet()` 只收面板、不动任何状态（AC-14）。
     private var pairingSheetPresented: Binding<Bool> {
         Binding(
-            get: { app.macController.showPairingSheet && !app.macController.profiles.isEmpty },
+            get: {
+                app.macController.showPairingSheet
+                    && app.macController.pairingSheetOrigin == .root
+                    && !app.macController.profiles.isEmpty
+            },
             set: { presented in
                 if !presented { app.macController.dismissPairingSheet() }
             }

@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 // MARK: - Surfaces
@@ -539,46 +540,59 @@ enum MacSwitcherPresentation {
         init() {}
     }
 
-    /// 读 `controller.profiles.count` / `link.phase` / `link.statusDetail` / 当前档案 `lastOutcome`。
+    /// 读 `controller.profiles.count` / `link.phase` / 当前档案 `lastOutcome` / `controller.currentConnectingRound`（DD-17）。
     /// 已连上 → 没有横幅；需要重新配对（档案结果或相位任一）→ 稿 #repair，只有「重新配对」；
-    /// 连接中（含自动重连）→ 转圈，文案沿用现状「原因优先」；断开 → 原因优先，否则「连接已断开」，
-    /// 档案 >1 先「切换 Mac」再「重连」（稿 #offline），只有一台就只有「重连」（稿 #offline-single）。
+    /// 「连接中」类轮（首轮 / 用户主动重连）进行中 → 稿 #connecting「正在连接 Mac…」转圈、无按钮；
+    /// 其它轮（backoff / sceneActive / pageEnter / pathChange）进行中不改档案状态：`online` 的 Mac 在第一轮
+    /// 自动重试期间不出横幅，`disconnected` 的 Mac 后台轮保持稿 #offline；
+    /// 断开 → 稿「连接已断开」，档案 >1 先「切换 Mac」再「重连」（#offline），只有一台就只有「重连」（#offline-single）。
     static func banner(
         profileCount: Int,
         phase: LinkService.Phase,
-        isNeedsRepair: Bool,
-        statusDetail: String,
+        outcome: MacProfileOutcome,
+        isConnectingRound: Bool = false,
         strings: Strings = Strings()
     ) -> Banner? {
-        if isNeedsRepair {
+        if outcome == .needsRepair {
+            return Banner(kind: .needsRepair, text: strings.needsRepair, showsSwitchMac: false, showsReconnect: false, showsRepair: true)
+        }
+        if case .needsRepair = phase {
             return Banner(kind: .needsRepair, text: strings.needsRepair, showsSwitchMac: false, showsReconnect: false, showsRepair: true)
         }
         guard !phase.isConnected else { return nil }
-        let reason = statusDetail.trimmingCharacters(in: .whitespacesAndNewlines)
         if phase.isBusy {
-            return Banner(kind: .connecting, text: reason.isEmpty ? strings.connecting : reason, showsSwitchMac: false, showsReconnect: false, showsRepair: false)
+            if isConnectingRound {
+                return Banner(kind: .connecting, text: strings.connecting, showsSwitchMac: false, showsReconnect: false, showsRepair: false)
+            }
+            // 自动重试轮进行中不改档案状态：online 的 Mac 不出横幅；disconnected 的落到下面的 #offline
+            guard outcome != .online else { return nil }
         }
         return Banner(
             kind: .disconnected,
-            text: reason.isEmpty ? strings.disconnected : reason,
+            text: strings.disconnected,
             showsSwitchMac: profileCount > 1,
             showsReconnect: true,
             showsRepair: false
         )
     }
 
-    /// 菜单 / 设置行的状态点：当前这台看 `link.phase`（连上 = 在线、忙碌 = 黄点脉冲、否则灰），
-    /// 其余看 `controller.probeOnline`（探测成功 = 在线）；档案结果为「需要重新配对」一律红点（稿 #settings）。
+    /// 菜单 / 设置行的状态点：当前这台按「档案结果 + 当前轮」（DD-17，与状态词同一口径）——连上 = 在线、
+    /// 「连接中」类轮进行中 = 黄点脉冲、其它轮进行中按档案结果（online = 在线、否则灰）、空闲 = 灰；
+    /// 其它看 `controller.probeOnline`（探测成功 = 在线）；档案结果为「需要重新配对」一律红点（稿 #settings）。
     static func dot(
         isCurrent: Bool,
         phase: LinkService.Phase,
         probeOnline: Bool,
-        lastOutcome: MacProfileOutcome
+        lastOutcome: MacProfileOutcome,
+        isConnectingRound: Bool = false
     ) -> Dot {
         if lastOutcome == .needsRepair { return .needsRepair }
         if isCurrent {
             if phase.isConnected { return .online }
-            if phase.isBusy { return .busy }
+            if phase.isBusy {
+                if isConnectingRound { return .busy }
+                return lastOutcome == .online ? .online : .offline
+            }
             return .offline
         }
         return probeOnline ? .online : .offline
@@ -613,6 +627,65 @@ enum MacSwitcherPresentation {
         if banner.showsRepair { buttons.append((strings.repair, "banner-repair", .repair)) }
         if banner.showsReconnect { buttons.append((strings.reconnect, "banner-reconnect", .reconnect)) }
         return buttons
+    }
+
+    /// 改名弹窗（稿 #rename / DEF-016，AMEND A-6）正文 = 固定说明 + 一行静态规则「名字须为 1–30 个字」。
+    /// 系统 alert 的正文在呈现后不可变（模拟器实证），稿里的动态红字提示做不到；「保存」按
+    /// `renameSaveEnabled(_:)` 禁用即是输入反馈，规则行常驻说明原因。列表页与设置详情页两处弹窗共用。
+    static func renameAlertMessage() -> Text {
+        Text(L10n.t("只在这台手机上显示，不会改变 Mac 的电脑名。"))
+            + Text("\n")
+            + Text(MacProfileTexts.renameRule)
+    }
+
+    /// 改名弹窗「保存」是否可用（DEF-016：trim 后为空 / 超过 30 字禁用）。
+    static func renameSaveEnabled(_ draft: String) -> Bool {
+        MacProfileController.renameValidation(draft) == nil
+    }
+
+    // MARK: - DEF-015：系统 Menu 菜单项标题的预截断
+
+    /// iOS 26+ 的系统 `Menu` 把长标题换成多行，而菜单项标题由 UIKit 渲染，SwiftUI 的 `lineLimit` 管不到
+    /// （模拟器实证：加了仍 3 行）。所以按可用宽度把**字符串**截成一行「…」；TC-10 的判定量读 a11y label，本就要字符串级截断。
+    /// 宽度用 CoreText 按系统字体量（不引入 UIKit）；字号取 15pt（略大于菜单标题实际字号，宁可多截一个字也不换行）。
+    static let menuTitleFontSize: CGFloat = 15
+    /// 菜单弹出层比标签宽，扣掉状态点图标列与内边距后给标题的宽度余量（保守估计，各机型通用）。
+    static let menuTitleWidthAllowance: CGFloat = 60
+    static let menuTitleMinWidth: CGFloat = 110
+
+    /// 头部菜单标签（名字 + 箭头）的实测宽度 → 菜单项标题可用宽度。
+    static func menuTitleMaxWidth(labelWidth: CGFloat) -> CGFloat {
+        max(menuTitleMinWidth, labelWidth - menuTitleWidthAllowance)
+    }
+
+    /// 单行尾截断：放得下原样返回；放不下取最长前缀 + 「…」（按字符数二分，宽度用 `textWidth`）。
+    static func menuTitle(_ name: String, maxWidth: CGFloat, fontSize: CGFloat = menuTitleFontSize) -> String {
+        guard maxWidth > 0, !name.isEmpty else { return name }
+        if textWidth(name, fontSize: fontSize) <= maxWidth { return name }
+        let chars = Array(name)
+        var low = 0, high = chars.count - 1, best = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            let candidate = String(chars[0...mid]) + "…"
+            if textWidth(candidate, fontSize: fontSize) <= maxWidth {
+                best = mid + 1
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return String(chars[0..<best]) + "…"
+    }
+
+    /// 系统字体下单行文本宽度（CoreText 公有 API：`CTFontCreateUIFontForLanguage` + `kCTFontAttributeName`，不引入 UIKit）。
+    nonisolated static func textWidth(_ text: String, fontSize: CGFloat) -> CGFloat {
+        let font = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName(".AppleSystemUIFont" as CFString, fontSize, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: text,
+            attributes: [NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font]
+        ))
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
     }
 
     enum BannerAction: Equatable {

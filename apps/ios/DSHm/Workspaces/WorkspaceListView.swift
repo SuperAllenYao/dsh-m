@@ -16,6 +16,8 @@ struct WorkspaceListView: View {
     @State private var renameTarget: MacProfile?
     /// 改名输入框内容（预填 `alias ?? computerName ?? ""`）。
     @State private var renameDraft = ""
+    /// DEF-015：头部切换菜单标签（名字 + 箭头）的实测宽度，推算系统菜单项标题的可用宽度（见 `MacSwitcherPresentation.menuTitle`）。
+    @State private var macMenuLabelWidth: CGFloat = 0
     /// 解绑确认弹窗的目标档案（稿 #unpair #unpair-offline-confirm #unpair-repair-confirm）。
     @State private var unpairTarget: MacProfile?
     /// 改名后的本地提示（「已改名为「X」」/「已恢复为电脑名」）：controller.toast 只有添加 / 解绑两种，这个由视图自己计时。
@@ -152,7 +154,8 @@ struct WorkspaceListView: View {
                 if let restore { scrollPosition.scrollTo(y: restore) }
             }
         }
-        // 改名弹窗（AC-23，稿 #rename）：系统 alert + TextField；空 / 超 30 字不能保存，有别名时多一个「恢复为电脑名」。
+        // 改名弹窗（AC-23，稿 #rename）：系统 alert + TextField；空 / 超 30 字不能保存（DEF-016：提示进正文、「保存」禁用），
+        // 有别名时多一个「恢复为电脑名」。与设置详情页那个弹窗同一套校验与文案。
         .alert(
             L10n.t("给这台 Mac 起个名字"),
             isPresented: Binding(
@@ -170,9 +173,10 @@ struct WorkspaceListView: View {
                     .accessibilityIdentifier("rename-restore")
             }
             Button(L10n.t("保存")) { saveRename(profile) }
+                .disabled(!MacSwitcherPresentation.renameSaveEnabled(renameDraft))
                 .accessibilityIdentifier("rename-save")
         } message: { _ in
-            Text(L10n.t("只在这台手机上显示，不会改变 Mac 的电脑名。"))
+            MacSwitcherPresentation.renameAlertMessage()
         }
         // 解绑确认（AC-19，稿 #unpair #unpair-offline-confirm #unpair-repair-confirm）：选型读
         // `controller.unpairConfirmationKind(for:)`，确认调 `controller.unpair(id:)`（分流 / 清分区 / 提示都在里面）。
@@ -385,8 +389,8 @@ struct WorkspaceListView: View {
                 Spacer()
                 // IP/host detail removed by requirement — the pill
                 // shows only the dot + phase label (在线 etc.).
-                // 多 Mac：文案改读 `controller.statusWord(for: current)`（与横幅 / 设置同一套；当前这台允许「重连中·N」，
-                // 「需要重新配对」来自档案结果而不只是连接相位，稿 #repair）。
+                // 多 Mac：文案改读 `controller.statusWord(for: current)`（与横幅 / 设置同一套；DD-17 后没有「重连中·N」，
+                // 「连接中」只覆盖首轮与用户主动重连的轮；「需要重新配对」来自档案结果而不只是连接相位，稿 #repair）。
                 if let current = app.macController.current {
                     MacStatusPill(
                         word: app.macController.statusWord(for: current),
@@ -394,7 +398,8 @@ struct WorkspaceListView: View {
                             isCurrent: true,
                             phase: app.link.phase,
                             probeOnline: false,
-                            lastOutcome: current.lastOutcome
+                            lastOutcome: current.lastOutcome,
+                            isConnectingRound: app.macController.currentConnectingRound
                         )
                     )
                 } else {
@@ -458,6 +463,8 @@ struct WorkspaceListView: View {
         let controller = app.macController
         let current = controller.current
         let name = current.map(controller.displayName(for:)) ?? "Mac"
+        // DEF-015：系统菜单项标题由 UIKit 渲染、会自行换行，按标签宽度预先把名字截成一行「…」。
+        let titleMaxWidth = MacSwitcherPresentation.menuTitleMaxWidth(labelWidth: macMenuLabelWidth)
         return Menu {
             ForEach(controller.profiles) { profile in
                 if profile.id == current?.id {
@@ -465,7 +472,7 @@ struct WorkspaceListView: View {
                         controller.menuDidOpen()
                     } label: {
                         Label {
-                            Text(controller.displayName(for: profile))
+                            Text(MacSwitcherPresentation.menuTitle(controller.displayName(for: profile), maxWidth: titleMaxWidth))
                         } icon: {
                             Image(systemName: "checkmark")
                         }
@@ -475,7 +482,7 @@ struct WorkspaceListView: View {
                     Button {
                         controller.switchTo(id: profile.id)
                     } label: {
-                        macMenuLabel(for: profile)
+                        macMenuLabel(for: profile, titleMaxWidth: titleMaxWidth)
                     }
                     .accessibilityIdentifier("mac-menu-row-\(profile.id.uuidString)")
                 }
@@ -519,11 +526,15 @@ struct WorkspaceListView: View {
         }
         .menuIndicator(.hidden)
         .simultaneousGesture(TapGesture().onEnded { controller.menuDidOpen() })
+        // DEF-015：读标签实测宽度，推算菜单项标题可用宽度（机型自适应）。
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - macMenuLabelWidth) > 0.5 { macMenuLabelWidth = width }
+        }
     }
 
     /// 菜单里非当前这台的一行：名字 + 二值状态点（DEC-14）。模拟器实证上下文菜单会丢弃自定义圆点（BASIS-40 不成立），
     /// 走形状兜底：SF Symbol 实心圆 = 在线、空心圆 = 离线（`MacSwitcherPresentation.menuDotSymbol`）。
-    private func macMenuLabel(for profile: MacProfile) -> some View {
+    private func macMenuLabel(for profile: MacProfile, titleMaxWidth: CGFloat) -> some View {
         let controller = app.macController
         let dot = MacSwitcherPresentation.dot(
             isCurrent: false,
@@ -532,7 +543,8 @@ struct WorkspaceListView: View {
             lastOutcome: profile.lastOutcome
         )
         return Label {
-            Text(controller.displayName(for: profile))
+            // DEF-015：超长电脑名 / 别名预先截成一行「…」（DEC-14）——系统菜单项标题不受 SwiftUI lineLimit 控制。
+            Text(MacSwitcherPresentation.menuTitle(controller.displayName(for: profile), maxWidth: titleMaxWidth))
                 .foregroundStyle(dot == .online ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
         } icon: {
             if MacSwitcherPresentation.menuDotUsesSymbol {
@@ -3125,18 +3137,15 @@ struct WorkspaceListView: View {
 
     // MARK: - 多 Mac：底部连接横幅（AC-09 / AC-10 / DEC-16；稿 #connecting #offline #offline-stale #offline-single #repair）
 
-    /// 读 `controller.profiles.count` / `controller.current?.lastOutcome` / `link.phase` / `link.statusDetail`，
+    /// 读 `controller.profiles.count` / `controller.current?.lastOutcome` / `controller.currentConnectingRound` / `link.phase`，
     /// 纯逻辑在 `MacSwitcherPresentation.banner`（单测在那边）；连上 → nil。
     private var connectionBanner: MacSwitcherPresentation.Banner? {
         let controller = app.macController
-        var phaseNeedsRepair = false
-        if case .needsRepair = app.link.phase { phaseNeedsRepair = true }
-        let needsRepair = controller.current?.lastOutcome == .needsRepair || phaseNeedsRepair
         return MacSwitcherPresentation.banner(
             profileCount: controller.profiles.count,
             phase: app.link.phase,
-            isNeedsRepair: needsRepair,
-            statusDetail: app.link.statusDetail
+            outcome: controller.current?.lastOutcome ?? .never,
+            isConnectingRound: controller.currentConnectingRound
         )
     }
 
@@ -3148,10 +3157,8 @@ struct WorkspaceListView: View {
                 size: 6,
                 pulsing: banner.showsSpinner
             )
-            // Cross-network requirement (handoff §2.3): never only 「重连中」. The
-            // last failed round's classified one-line reason (desktop plugin not
-            // ready / network unreachable / gateway rejected) wins over the generic
-            // busy label.
+            // DD-17：文案按稿——「连接中」类轮「正在连接 Mac…」、断开「连接已断开」、被撤销「设备已被撤销，请重新配对」；
+            // 按钮即出路（重连 / 切换 Mac / 重新配对），不再把失败原因塞进横幅（原因仍在头部副标题）。
             Text(banner.text)
                 .font(Theme.Typography.caption)
                 .foregroundStyle(Theme.Palette.textSecondary)
@@ -3183,15 +3190,22 @@ struct WorkspaceListView: View {
                     Button {
                         app.macController.switchTo(id: profile.id)
                     } label: {
-                        // 与头部菜单同一套形状兜底（BASIS-40）：实心 = 在线、空心 = 离线。
-                        Label(app.macController.displayName(for: profile), systemImage: MacSwitcherPresentation.menuDotSymbol(
-                            MacSwitcherPresentation.dot(
-                                isCurrent: false,
-                                phase: app.link.phase,
-                                probeOnline: app.macController.probeOnline.contains(profile.id),
-                                lastOutcome: profile.lastOutcome
-                            )
-                        ))
+                        // 与头部菜单同一套形状兜底（BASIS-40）：实心 = 在线、空心 = 离线；名字预先截成一行（DEF-015，同一可用宽度）。
+                        Label {
+                            Text(MacSwitcherPresentation.menuTitle(
+                                app.macController.displayName(for: profile),
+                                maxWidth: MacSwitcherPresentation.menuTitleMaxWidth(labelWidth: macMenuLabelWidth)
+                            ))
+                        } icon: {
+                            Image(systemName: MacSwitcherPresentation.menuDotSymbol(
+                                MacSwitcherPresentation.dot(
+                                    isCurrent: false,
+                                    phase: app.link.phase,
+                                    probeOnline: app.macController.probeOnline.contains(profile.id),
+                                    lastOutcome: profile.lastOutcome
+                                )
+                            ))
+                        }
                     }
                     .accessibilityIdentifier("banner-switch-mac-row-\(profile.id.uuidString)")
                 }
@@ -3235,7 +3249,7 @@ struct WorkspaceListView: View {
         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let backToComputerName = profile.computerName != nil && trimmed == profile.computerName
         guard app.macController.rename(id: profile.id, alias: backToComputerName ? nil : trimmed) else {
-            // 空 / 超长：系统 alert 关不掉按钮，只能把弹窗再弹回去让用户改。
+            // 空 / 超长：DEF-016 下「保存」已禁用并提示；这里仍兜底——万一被触发，不写入，把弹窗再弹回去让用户改。
             renameDraft = trimmed
             renameTarget = profile
             return
