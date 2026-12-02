@@ -36,15 +36,15 @@ import {
   buildSnapshotCommand,
   cleanupRemoteTemp,
   diffSnapshots,
-  parseDoctorPin,
   parseFileOperationOutput,
   pushBundle,
+  readDoctorPin,
   rollbackFreshInstall,
   runRemoteInstaller,
   snapshotDirName,
 } from './install.js';
 import { SecretMasker } from './mask.js';
-import { assessPreflight, firstDeployError, PREFLIGHT_SCRIPT, parsePreflightOutput, SNAPSHOT_SCRIPT, parseSnapshotOutput } from './preflight.js';
+import { assessPreflight, describeSnapshot, firstDeployError, PREFLIGHT_SCRIPT, parsePreflightOutput, SNAPSHOT_SCRIPT, parseSnapshotOutput } from './preflight.js';
 import { externalSelfCheck } from './selfcheck.js';
 import { forgetKnownHostKey, makeDeployWorkDir, SshTransport } from './ssh.js';
 import { buildProfileSnippet, readTunnelState, tunnelPaths, writeFileAtomic, writeTunnelState } from './tunnel-config.js';
@@ -569,8 +569,13 @@ export class DeployEngine {
       '发现: ' + this.describeDiscoveredRelay(run.facts.existingRelay),
     );
     try {
-      const snapshot = await transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性基线快照', timeoutMs: 30_000, allowFailure: true });
+      // DEF-018: the snapshot script's stdout is machine input (200+ lines of unit/port//etc
+      // names) — do not echo it into the user-visible log; log one summary line instead.
+      const snapshot = await transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性基线快照', timeoutMs: 30_000, allowFailure: true, quiet: true });
       run.snapshotBefore = snapshot.code === 0 ? parseSnapshotOutput(snapshot.stdout) : { units: [], ports: [], etc: [], root: [] };
+      this.logRun(run, snapshot.code === 0 ? 'info' : 'warn', snapshot.code === 0
+        ? '非破坏性基线已记录：' + describeSnapshot(run.snapshotBefore)
+        : '非破坏性基线快照失败（退出码 ' + String(snapshot.code) + '），完成步将无法对比');
     } catch {
       run.snapshotBefore = { units: [], ports: [], etc: [], root: [] };
     }
@@ -624,6 +629,12 @@ export class DeployEngine {
    * @param {any} plan @param {any} assessment @param {any} binary
    */
   describePlan(plan, assessment, binary) {
+    // DEF-017: an address update is a join-kind plan whose `addressUpdate.pending`
+    // is set separately — describe the UPDATE first, in the same words as the plan
+    // step row, so the log never says 「不改动服务器」 about a re-init + restart.
+    if (plan.addressUpdate?.pending === true) {
+      return this.planStepDetail(plan, assessment) + ' · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
+    }
     const ports = ' · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
     const target = ' · 二进制 ' + String(assessment.target) + ' (' + String(binary.sha256).slice(0, 12) + '…)';
     if (plan.kind === 'fresh') return '全新部署' + ports + target;
@@ -805,7 +816,12 @@ export class DeployEngine {
     const snapshotDir = snapshotDirName({ id: run.id, now: this.now });
     run.addressUpdate = { requested: true, pending: true, from: plan.addressUpdate.from, to: plan.addressUpdate.to, snapshotDir, previousPin: undefined };
     const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: '读取当前 relay 证书 pin（更新前）', timeoutMs: 20_000, allowFailure: true });
-    run.addressUpdate.previousPin = doctor.code === 0 ? parseDoctorPin(doctor.stdout) : undefined;
+    // DEF-012: the pin is read from doctor's output, not gated on its exit code — while the
+    // relay runs, the bind probes fail (exit 1) yet `tls pin:` is printed and is the truth.
+    const previous = readDoctorPin(doctor);
+    run.addressUpdate.previousPin = previous.pin;
+    if (previous.pin === undefined) this.logRun(run, 'warn', 'doctor 未输出证书 pin（退出码 ' + String(previous.exitCode) + '）；恢复后无法复核原地址');
+    else if (previous.exitCode !== 0) this.logRun(run, 'info', 'dshm-relay doctor 退出码 ' + String(previous.exitCode) + '（relay 运行中时端口探测必然失败），证书 pin 已从输出读取');
     this.logRun(run, 'info', '更新前快照 → ' + snapshotDir + '（0700，仅 root）');
     const snap = await run.transport.execRoot(buildSnapshotCommand({ layout: run.layout, snapshotDir }), { label: '快照 relay.yaml / 证书 / 私钥 / secret', timeoutMs: 30_000, allowFailure: true });
     const parsed = snap.code === 0 ? parseFileOperationOutput(snap.stdout) : {};
@@ -868,9 +884,18 @@ export class DeployEngine {
     run.masker.add(secret);
     run.secret = secret;
     const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: '读取服务器上的证书 pin', timeoutMs: 20_000, allowFailure: true });
-    const pin = doctor.code === 0 ? parseDoctorPin(doctor.stdout) : undefined;
-    if (typeof pin !== 'string' || pin.length === 0) {
-      throw new DeployError(CODES.relayHealthFailed, '无法从服务器读取 relay 证书 pin', { hint: '确认 dshm-relay doctor 可运行（root / sudo）；查看日志定位原因。' });
+    // DEF-012: while the relay is running, doctor's bind probes fail (exit 1) but the
+    // `tls pin:` line is still printed — read the pin from the output, never gate on exit code.
+    const read = readDoctorPin(doctor);
+    const pin = read.pin;
+    if (read.exitCode !== 0 && pin !== undefined) {
+      this.logRun(run, 'info', 'dshm-relay doctor 退出码 ' + String(read.exitCode) + '（relay 运行中时端口探测必然失败），证书 pin 已从输出读取');
+    }
+    if (pin === undefined) {
+      throw new DeployError(CODES.relayHealthFailed, '无法从服务器读取 relay 证书 pin', {
+        hint: '确认 dshm-relay doctor 可运行（root / sudo）；查看日志定位原因。',
+        detail: 'doctor 退出码 ' + String(read.exitCode) + (String(doctor.stderr ?? '').trim().length > 0 ? '；stderr: ' + run.masker.mask(String(doctor.stderr).trim().split('\n').slice(-3).join(' | ')).slice(0, 400) : ''),
+      });
     }
     const publicHost = plan.publicHost ?? run.input.host;
     const controlOrigin = 'https://' + publicHost + ':' + String(plan.controlPort);
@@ -943,7 +968,7 @@ export class DeployEngine {
  // Non-destructive proof: snapshot after and diff against the pre-deploy one.
     let diff;
     try {
-      const snapshot = await run.transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性对比快照', timeoutMs: 30_000, allowFailure: true });
+      const snapshot = await run.transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性对比快照', timeoutMs: 30_000, allowFailure: true, quiet: true });
       const after = snapshot.code === 0 ? parseSnapshotOutput(snapshot.stdout) : undefined;
       if (after !== undefined) {
         diff = diffSnapshots({
@@ -955,8 +980,10 @@ export class DeployEngine {
         if (diff.ok !== true) {
           this.logRun(run, 'warn', '非破坏性对比发现差异：' + JSON.stringify({ newUnits: diff.newUnits, newEtc: diff.newEtc, newRoot: diff.newRoot, unexpectedNewPorts: diff.unexpectedNewPorts }));
         } else {
-          this.logRun(run, 'info', '非破坏性对比通过：既有 systemd 服务 / 端口 / /etc 条目未变化');
+          this.logRun(run, 'info', '非破坏性对比通过：既有 systemd 服务 / 端口 / /etc 条目未变化（' + describeSnapshot(after) + '）');
         }
+      } else {
+        this.logRun(run, 'warn', '非破坏性对比快照失败（退出码 ' + String(snapshot.code) + '），本次无法证明未改动其它服务');
       }
     } catch {
       diff = undefined;
@@ -1238,6 +1265,8 @@ export class DeployEngine {
     }
     update.restored = true;
     this.logRun(run, 'info', '快照已逐文件恢复：' + steps.map((step) => step.file + (step.action === 'remove' ? '（移除）' : '')).join('、'));
+    // DEF-020: the data dir must not keep init's staged copy (new address) after a restore.
+    if ((parsed.removed ?? []).includes('data-relay.yaml')) this.logRun(run, 'info', '已清理数据目录残留的暂存 relay.yaml（新地址，未落地）');
     const restart = await run.transport.execRoot(buildRestartCommand({ controlPort: plan.controlPort, useCurl: run.facts?.tools?.includes('curl') === true }), { label: '恢复后重启 dshm-relay', timeoutMs: 60_000, allowFailure: true });
     if (restart.code !== 0) {
       update.restored = false;
@@ -1255,6 +1284,11 @@ export class DeployEngine {
         update.originalAddressVerified = false;
         this.logRun(run, 'warn', '原地址复核异常: ' + String(error?.message ?? error) + '；服务器文件已按快照恢复');
       }
+    }
+    // DEF-013: a restore whose every step succeeded — whether by copy or because the file
+    // already matched the snapshot — is a complete restore. Say so in the user's words.
+    if (update.restored === true) {
+      this.logRun(run, 'info', '原地址保持可用：服务器已回到更新前状态' + (update.originalAddressVerified === true ? '（4 个文件与快照一致，已复核原地址 ' + String(update.from ?? '') + '）' : ''));
     }
   }
 

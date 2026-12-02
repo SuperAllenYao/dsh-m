@@ -519,12 +519,17 @@ export class SshTransport {
     this.log(level, this.masker.mask(text));
   }
 
- /**
- * Run a remote command.
- * @param {string} command
- * @param {{timeoutMs?: number, allowFailure?: boolean, stdin?: string, sensitive?: boolean, label?: string}} [options]
- * @returns {Promise<{code: number, stdout: string, stderr: string, timedOut: boolean}>}
- */
+   /**
+   * Run a remote command.
+   * `sensitive`: output is never logged (read into memory only, byte count logged).
+   * `quiet`: machine-read output (the non-destructive snapshot script) is not echoed
+   * line by line into the user-visible deploy log — only the label line is logged and
+   * the caller logs a one-line summary of what it parsed (DEF-018). stderr is still
+   * logged when the command failed.
+   * @param {string} command
+   * @param {{timeoutMs?: number, allowFailure?: boolean, stdin?: string, sensitive?: boolean, quiet?: boolean, label?: string}} [options]
+   * @returns {Promise<{code: number, stdout: string, stderr: string, timedOut: boolean}>}
+   */
   async exec(command, options = {}) {
     this.counters.exec += 1;
     const label = options.label ?? command.split('\n')[0].slice(0, 120);
@@ -538,7 +543,18 @@ export class SshTransport {
       stdin: options.stdin,
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     });
-    if (!options.sensitive) {
+    if (options.sensitive) {
+      this.logLine('debug', '  (sensitive output omitted, ' + String((result.stdout ?? '').length) + ' bytes)');
+    } else if (options.quiet === true) {
+      // stdout is machine input for the caller (parsed + summarised there); stderr still
+      // matters to the user when the command failed.
+      if (result.code !== 0) {
+        for (const line of (result.stderr ?? '').split(/\r?\n/u)) {
+          const trimmed = line.trim();
+          if (trimmed.length > 0) this.logLine('warn', '  ' + trimmed.slice(0, 2000));
+        }
+      }
+    } else {
       for (const line of (result.stdout ?? '').split(/\r?\n/u)) {
         const trimmed = line.trim();
         if (trimmed.length > 0) this.logLine('debug', '  ' + trimmed.slice(0, 2000));
@@ -547,8 +563,6 @@ export class SshTransport {
         const trimmed = line.trim();
         if (trimmed.length > 0) this.logLine(result.code === 0 ? 'debug' : 'warn', '  ' + trimmed.slice(0, 2000));
       }
-    } else {
-      this.logLine('debug', '  (sensitive output omitted, ' + String((result.stdout ?? '').length) + ' bytes)');
     }
     if (result.timedOut === true) {
       throw new DeployError(CODES.sshUnreachable, 'SSH 命令超时（' + String(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) + 'ms）', { hint: '检查服务器负载与网络；必要时重试部署。', detail: label });

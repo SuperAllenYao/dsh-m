@@ -242,11 +242,14 @@ export function buildSnapshotCommand({ layout, snapshotDir }) {
 }
 
 /**
- * Build the root-side restore script: every file that was snapshotted is copied
- * back with `cp -a` (exact mode/owner); a file that did not exist before the
- * update is removed again. Never `set -e`: each file reports its own outcome
- * (`restored=` / `removed=` / `failed=`) so the engine can list per-step results.
- * The snapshot dir itself is never deleted here.
+ * Build the root-side restore script: every file that was snapshotted is compared
+ * with the snapshot first (`cmp -s`); a file that is already identical is counted
+ * as restored WITHOUT a copy (DEF-013: an immutable / read-only target that was never
+ * changed must not turn the restore into a false 「恢复未完成」). Only a file that
+ * differs is copied back with `cp -a` (exact mode/owner); a file that did not exist
+ * before the update is removed again. Never `set -e`: each file reports its own
+ * outcome (`restored=` / `removed=` / `failed=`) so the engine can list per-step
+ * results. The snapshot dir itself is never deleted here.
  * 调用方：engine.restoreAddressUpdate（经 transport.execRoot 执行）；真值：脚本输出的 restored=/removed=/failed= 行。
  * @param {{layout: ReturnType<typeof buildRemoteLayout>, snapshotDir: string, entries: string[]}} options entries = names that were snapshotted
  */
@@ -257,11 +260,23 @@ export function buildRestoreCommand({ layout, snapshotDir, entries }) {
     const target = shellQuote(entry.path);
     const source = shellQuote(snapshotDir + '/' + entry.name);
     if (snapshotted.has(entry.name)) {
-      lines.push('cp -a ' + source + ' ' + target + ' && echo ' + shellQuote('restored=' + entry.name) + ' || echo ' + shellQuote('failed=' + entry.name));
+      // cmp -s: identical → restored (no cp); else cp -a; cp failure → failed.
+      lines.push(
+        'if cmp -s ' + source + ' ' + target + '; then echo ' + shellQuote('restored=' + entry.name) + '; ' +
+          'else cp -a ' + source + ' ' + target + ' && echo ' + shellQuote('restored=' + entry.name) + ' || echo ' + shellQuote('failed=' + entry.name) + '; fi',
+      );
     } else {
       lines.push('rm -f ' + target + ' && echo ' + shellQuote('removed=' + entry.name) + ' || echo ' + shellQuote('failed=' + entry.name));
     }
   }
+  // DEF-020 belt-and-braces: install.sh's own rollback removes the staged copy, but if that
+  // ever fails the data dir would keep a `relay.yaml` with the NEW address — exactly what a
+  // user told to 「按快照人工恢复」 might copy back. In a healthy state this path never
+  // exists (init's copy is always moved away), so removing it is always safe.
+  lines.push(
+    "if test -e " + shellQuote(layout.dataDir + '/relay.yaml') + "; then rm -f " + shellQuote(layout.dataDir + '/relay.yaml') +
+      " && echo " + shellQuote('removed=data-relay.yaml') + " || echo " + shellQuote('failed=data-relay.yaml') + "; fi",
+  );
   return lines.join('\n');
 }
 
@@ -317,6 +332,22 @@ export function parseDoctorPin(stdout) {
   return match === null ? undefined : match[1];
 }
 
+/**
+ * Read the relay pin from a `dshm-relay doctor` run WITHOUT trusting its exit
+ * code. While the relay is running, doctor's two bind probes (`control listen`,
+ * `bridge port`) necessarily fail with "address already in use" and the command
+ * exits 1 — but the `tls pin:` line is still printed and is the truth we need
+ * (DEF-012). Only a missing/empty pin is a failure.
+ * 调用方：engine.joinExistingRelay / snapshotForAddressUpdate；真值：doctor 的 stdout（`tls pin:` 行）+ 退出码（仅记日志）。
+ * @param {{code?: number, stdout?: string}} doctor
+ * @returns {{pin: string|undefined, exitCode: number}}
+ */
+export function readDoctorPin(doctor) {
+  const exitCode = typeof doctor?.code === 'number' ? doctor.code : -1;
+  const pin = parseDoctorPin(doctor?.stdout);
+  return { pin: typeof pin === 'string' && pin.length > 0 ? pin : undefined, exitCode };
+}
+
 /** Keep the server's newer binary during an address update: copy it over the uploaded one.
  * 调用方：engine.stepInstall（plan.keepServerBinary）；真值：服务器 /usr/local/bin/dshm-relay → <tmpDir>/dshm-relay。 */
 export function buildKeepServerBinaryCommand(layout) {
@@ -329,12 +360,17 @@ export function buildKeepServerBinaryCommand(layout) {
  *
  * `expectedUnits` are the only new units the deploy is allowed to add
  * (`dshm-relay.service`); `expectedPorts` are the only allowed new listeners
- * (control port + first bridge port).
+ * (control port + first bridge port). Template instances (`name@instance.service`,
+ * e.g. transient `sshd@<conn>.service` from the engine's own SSH connections) are
+ * ignored on both sides: they are connection-scoped, not deploy side effects (DEF-019).
  *
  * @param {{before: {units: string[], ports: string[], etc: string[], root?: string[]}, after: {units: string[], ports: string[], etc: string[], root?: string[]}, expectedPorts?: number[], expectedUnits?: string[]}} options
  */
 export function diffSnapshots({ before, after, expectedPorts = [], expectedUnits = ['dshm-relay.service'] }) {
-  const newUnits = (after.units ?? []).filter((unit) => !(before.units ?? []).includes(unit) && !expectedUnits.includes(unit));
+  const persistent = (unit) => typeof unit === 'string' && !unit.includes('@');
+  const beforeUnits = (before.units ?? []).filter(persistent);
+  const afterUnits = (after.units ?? []).filter(persistent);
+  const newUnits = afterUnits.filter((unit) => !beforeUnits.includes(unit) && !expectedUnits.includes(unit));
   const newEtc = (after.etc ?? []).filter((entry) => !(before.etc ?? []).includes(entry) && entry !== 'dshm-relay');
   const newRoot = (after.root ?? []).filter((entry) => !(before.root ?? []).includes(entry));
   const portNumber = (entry) => Number(String(entry).match(/:(\d+)$/u)?.[1] ?? 0);

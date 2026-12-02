@@ -82,9 +82,12 @@ echo "@@end"
  * Non-destructive baseline snapshot: running systemd services, listening TCP
  * endpoints, top-level /etc entries and /root entries. The engine takes it
  * before and after a deploy to prove no other service/port/config changed.
+ * Template instances (`unit@instance.service`, e.g. the transient `sshd@<conn>`
+ * unit the engine's own second SSH connection spawns) are excluded at the source
+ * — they come and go with connections and are never a deploy side effect (DEF-019).
  */
 export const SNAPSHOT_SCRIPT = String.raw`
-echo "@@units"; systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | sort
+echo "@@units"; systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -v '@' | sort
 echo "@@ports"; (ss -lntH 2>/dev/null || netstat -lnt 2>/dev/null) | awk '{print $4}' | sort
 echo "@@etc"; find /etc -maxdepth 1 -mindepth 1 -printf '%f\n' 2>/dev/null | sort
 echo "@@root"; ls -A /root 2>/dev/null | sort
@@ -111,6 +114,17 @@ export function parseSnapshotOutput(stdout) {
     etc: sections.get('etc') ?? [],
     root: sections.get('root') ?? [],
   };
+}
+
+/**
+ * One-line, content-free summary of a parsed snapshot for the deploy log (counts
+ * only — never the unit / port / /etc names themselves, DEF-018).
+ * 调用方：engine.stepDiscover / stepFinalize；真值：parseSnapshotOutput 的返回值。
+ * @param {{units?: string[], ports?: string[], etc?: string[], root?: string[]}} snapshot
+ */
+export function describeSnapshot(snapshot) {
+  const n = (list) => String(Array.isArray(list) ? list.length : 0);
+  return n(snapshot?.units) + ' 个 systemd 服务 / ' + n(snapshot?.ports) + ' 个监听端口 / ' + n(snapshot?.etc) + ' 个 /etc 条目 / ' + n(snapshot?.root) + ' 个 /root 条目';
 }
 
 /** Normalize `uname -m` to the plugin asset target arch. */
