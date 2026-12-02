@@ -394,7 +394,9 @@ window.__ModuleLoader__.load({
 			if (kind === "fresh") return withHosts("✅ 已部署新服务 v" + String(result.localVersion ?? ""), " · ");
 			if (kind === "join") return withHosts("✅ 已接入现有服务", " · ");
 			if (kind === "upgrade") return withHosts("✅ 已升级现有服务到 v" + String(result.localVersion ?? ""), " · ");
-			if (kind === "keep") return "✅ 保持不动 · 服务器版本 v" + String(result.serverVersion ?? "") + " 比本机新，本机直接接入";
+			// keep = prototype #deploy-newer row (same wording as the engine's finalize
+			// log line); the version detail stays in the step rows / log, not the result box.
+			if (kind === "keep") return withHosts("✅ 已接入现有服务 · 服务器版本更新，未改动", " · ");
 			return result.mode === "upgrade" ? "✅ 幂等升级完成" : "✅ 全新部署完成";
 		}
 
@@ -585,8 +587,9 @@ window.__ModuleLoader__.load({
 		//  AC-31 result states for `result.addressUpdate` (IMP-3):
 		//    ok+applied          → "对外地址已更新为 X" is the headline (deployResultHeadline);
 		//    ok+applied:false    → already up to date, nothing changed;
-		//    ok:false+restored   → failed, reason shown, original address verified usable;
-		//    ok:false+!restored  → 恢复未完成: not dismissible, snapshot dir + code spelled out.
+		//    ok:false+restored   → state "failed": reason shown, original address verified usable;
+		//    ok:false+!restored  → state "failed", 恢复未完成: not dismissible, snapshot dir + code spelled out.
+		//  Mounted whenever `result` exists (both failure branches arrive in `state:"failed"`).
 		function AddressUpdateResultBox(props) {
 		const { update } = props;
 		if (update === undefined || update === null || typeof update !== "object") return null;
@@ -923,7 +926,13 @@ window.__ModuleLoader__.load({
 						)
 					: null,
 				logs.length > 0 || active ? h(DeployLog, { lines: logs }) : null,
-				done && result !== undefined ? h(AddressUpdateResultBox, { update: result.addressUpdate }) : null,
+				// Mounted on `result` (engine writes it at the terminal points only:
+				// success / dryRun / `fail()` → attachResultSummary), NOT on `done`:
+				// a restored address update ends in `state:"failed"` with a result, and
+				// the 「已恢复原地址」 card is the conclusion the user must see (DEF-021).
+				// The generic 「部署错误」 banner above stays (its hint points at the log
+				// below it); this card takes the prototype's result slot after the log.
+				result !== undefined ? h(AddressUpdateResultBox, { update: result.addressUpdate }) : null,
 				done && result !== undefined
 					? h(
 							"div",
