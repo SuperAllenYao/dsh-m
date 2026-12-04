@@ -1,0 +1,26 @@
+{
+  "name": "dsh-m-link",
+  "version": "2.27.0",
+  "private": true,
+  "description": "DSH-m link host plugin: self-hosted TLS origin plus a transparent bridge to the DSH Remote API, with P-256 device authentication, a persistent device registry, revocation, audit log, QR pairing and APNs notifications.",
+  "type": "module",
+  "exports": {
+    ".": "./packages/dsh-m-link/lib/index.js",
+    "./client": "./packages/dsh-m-link/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./packages/dsh-m-link/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
