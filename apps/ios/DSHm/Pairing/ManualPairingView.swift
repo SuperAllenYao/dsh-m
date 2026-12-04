@@ -5,7 +5,9 @@ struct ManualPairingView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
 
-    var onPaired: () -> Void
+ /// 配对成功：`link.pair()` 返回的凭据 + 载荷里的 `host.name`（多 Mac DD-06：电脑名；手动配对拿不到
+ /// redeem 响应的 `server.hostName`，连上后由连接层用 `/health` 覆盖）。
+    var onPaired: (PairingCredentials, String?) -> Void
 
     @State private var payloadText: String
     #if DEBUG
@@ -18,10 +20,11 @@ struct ManualPairingView: View {
     @State private var isPairing = false
     @State private var errorText: String?
 
-    init(prefill: String?, onPaired: @escaping () -> Void) {
+ /// 多 Mac：手动配对的地址预填取**当前档案**的 origin（切到哪台就预填哪台）；没有档案退回 `AppSettings.lastOrigin`。
+    init(prefill: String?, onPaired: @escaping (PairingCredentials, String?) -> Void, currentOrigin: String? = nil) {
         self.onPaired = onPaired
         _payloadText = State(initialValue: prefill ?? "")
-        _origin = State(initialValue: AppSettings.lastOrigin)
+        _origin = State(initialValue: currentOrigin ?? AppSettings.lastOrigin)
     }
 
     var body: some View {
@@ -138,9 +141,14 @@ struct ManualPairingView: View {
             do {
                 let payload = try buildPayload()
                 let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-                _ = try await app.link.pair(payload: payload, deviceName: name.isEmpty ? AppSettings.deviceName : name)
+                let credentials = try await app.link.pair(payload: payload, deviceName: name.isEmpty ? AppSettings.deviceName : name)
                 isPairing = false
-                onPaired()
+ // 多 Mac（AC-16）：`/pair/redeem` 只会为 `pair/bound` 回 409（IMP-2）→ 交给控制器出被拒卡片、不写档案。
+                onPaired(credentials, payload.host?.name)
+                dismiss()
+            } catch LinkError.httpStatus(409, _) {
+                isPairing = false
+                app.macController.didRejectPairing(.bound)
                 dismiss()
             } catch {
                 errorText = error.localizedDescription
@@ -174,6 +182,6 @@ struct ManualPairingView: View {
 }
 
 #Preview {
-    ManualPairingView(prefill: nil, onPaired: {})
+    ManualPairingView(prefill: nil, onPaired: { _, _ in })
         .environmentObject(AppModel())
 }

@@ -95,8 +95,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
  // Cold launch: AppModel may not exist yet, so park the id for
  // `AppModel.init` to drain; the NotificationCenter post remains the
  // primary path when the app is already running.
-            PushDeepLinkInbox.shared.store(sessionId)
-            NotificationCenter.default.post(name: .dshmPushNotificationTapped, object: sessionId)
+ // 多 Mac（DD-09）：把 payload 里的来源 `hostId` 一起带上——AppModel 先按它定位 / 切换 Mac 再开会话；
+ // 旧插件不带 → nil → 沿用在当前连接里打开。
+            let hostId = PushNotificationPayload(userInfo: userInfo).hostId
+            PushDeepLinkInbox.shared.store(sessionId: sessionId, hostId: hostId)
+            NotificationCenter.default.post(
+                name: .dshmPushNotificationTapped,
+                object: sessionId,
+                userInfo: ["hostId": hostId as Any]
+            )
         case .ignored:
             break
         }

@@ -76,6 +76,32 @@ final class LinkService: ObservableObject {
     @Published private(set) var generation: Int = 0 {
         didSet { NetlogLinkState.update(generation: generation) }
     }
+ /// 多 Mac（DD-04 / AC-03）：`LinkService` 仍是单连接服务，连接只绑定**一个**档案。
+ /// `boundProfileId` = 当前连接归属的档案；nil = 没有绑定（未配对，或新配对凭据尚未归档、
+ /// 单测 seam 直接设凭据）。所有「写回当前凭据」的点都经 `commitCredentials` 落到这个档案。
+ /// 读：App（判断连接属于哪台 Mac）；写：`bind` / `unbind` / `adopt` / `init`。
+    @Published private(set) var boundProfileId: UUID?
+ /// 连接代次（DD-04，§5 失败 2「切换竞态」）：每次 `bind` / `unbind` / `adopt` 递增。
+ /// 所有异步回调（鉴权结果、连接完成、事件流、健康探测、token 续期、mDNS 自愈、冷启探测）
+ /// 在写回状态前先校验「发起时的代次仍是当前」，否则整份丢弃——只比档案 id 会漏掉 A→B→A。
+ /// 读：App（诊断）/ 单测；写：本类。
+    @Published private(set) var connectionGeneration = 0
+ /// 档案列表（真值在 Keychain `device-credentials-multi`）。生产用进程级 `shared`；
+ /// 单测注入内存实现，不碰 hosted 宿主的 Keychain。
+    let profileStore: MacProfileStore
+ /// 待补报 APNs token 的档案（DD-09）：广播时网络失败的档案记在这里，在该档案下次
+ /// `bind` 连接成功（由 AppModel 既有 `$phase` 观察重发）或探测成功（`retryPendingPushToken(for:)`）时补报。
+ /// 不持久化：App 重启后下次取得 token 会重新对全部档案广播。
+    var pendingPushTokenProfileIds: Set<UUID> = []
+ /// 最近一次广播用的 token / environment / name（补报时沿用）。
+    var pendingPushToken: (hex: String, environment: String, name: String?)?
+ /// 单测 seam：一元 HTTPS 请求（nil = 生产 `HTTPSClient.json`）。只供多 Mac 新增路径使用
+ ///（一次性 token、push-token 上报、`/health.hostName`、探测），既有请求路径不受影响。
+    var unaryFetchForTesting: ((UnaryRequest) async throws -> (status: Int, json: JSONValue))?
+ /// 单测 seam：`teardownTransport` 收尾钩子（断言「先拆旧连接再发起新连接」的顺序）。
+    var transportTeardownHookForTesting: (() -> Void)?
+ /// 单测 seam：连接轮次的执行体（nil = 生产 `connectOnce`）。
+    var connectRoundForTesting: (() async -> Void)?
     @Published var clientId: String?
  /// 当前连接上是否收到过 **本连接** 的 `$events` ready 帧。
  /// Host 只接受来自"拥有该事件流"的 Peer 的 `$events/result`；重连后沿用旧
@@ -116,6 +142,13 @@ final class LinkService: ObservableObject {
     private var roundTrace: String?
  /// 本轮触发原因（pageEnter/sceneActive/pathChange/backoff/manual）。
     private var pendingRoundReason = "manual"
+ /// DD-17：在飞 / 已排定轮次的触发原因，界面层按「档案 outcome + 本值」决定头部状态词与横幅：
+ /// `manual`（首轮 / 用户主动重连）才是「连接中」，其它轮进行中不改档案状态。
+ /// 生命周期：`startConnecting` / `reconnectNow` / `scheduleReconnect` 在排定轮次时预置（不等轮次真正开始），
+ /// `connectOnce` 轮起点按 `pendingRoundReason` 同步一次，出口仅当仍是本轮原因时清空；
+ /// 手动断开 / 解绑清空。nil 与 backoff 对界面等价（都不是「连接中」）。
+ /// 轮次走单测 seam `connectRoundForTesting` 时不经过 `connectOnce`，本值由排定方预置的值保持。
+    @Published private(set) var activeRoundReason: String?
  /// 本轮失败候选明细（`round.end.failures`，字段 role/kind/errorClass/ms）。
     private var roundFailureDetails: [[String: Any]] = []
  /// 本轮失败过的不同候选（origin 键）；`multiCandidateFail` 按「候选数 ≥2」判定，
@@ -175,6 +208,9 @@ final class LinkService: ObservableObject {
     @Published private(set) var discoveredLeafPin: String?
     @Published private(set) var pairStep: String?
 
+ /// 旧单条凭据（Keychain account `device-credentials`，DD-01 的回滚路径）。多 Mac 之后只在
+ /// 「没有任何绑定档案」时作为写回兜底（新配对凭据尚未归档 / 单测 seam 直接设凭据），行为同旧版；
+ /// 冷启动不再从它读——`init` 改读 `MacProfileStore.current`（首启迁移由 IMP-1 负责）。
     let store = CredentialStore()
     private(set) var ws: WSSClient?
     private(set) var mux: RemoteMux?
@@ -243,7 +279,7 @@ final class LinkService: ObservableObject {
  /// 单测 seam：探测的 /health 取数（nil = 生产路径 `HTTPSClient.json`）。
  /// hosted 单测与 E2E App 共享网络栈，注入后探测不触真实 origin。
     var p1ColdStartProbeFetch: (@MainActor (URL) async throws -> (status: Int, json: JSONValue))?
- /// 单测 seam：探测结果持久化（nil = 生产路径 `store.save`）。hosted 单测
+ /// 单测 seam：探测结果持久化（nil = 生产路径 `commitCredentials`，写绑定档案）。hosted 单测
  /// 与 E2E App 共享同一 Keychain，注入后探测不写真实凭据。
     var p1ColdStartProbePersist: ((PairingCredentials) -> Void)?
  /// 实施段（D 段 P1 修复）：在飞的冷启能力探测任务。
@@ -362,7 +398,7 @@ final class LinkService: ObservableObject {
     var apiTokenExpiresAt: Date?
  /// T2(B2)：api token 的本机 Keychain 持久化（scope 隔离）。
  /// 冷启动复用未过期 token → 省掉 challenge+verify 2 个 RTT。
-    private let apiTokenStore = APITokenStore.shared
+    let apiTokenStore: APITokenStore
  /// 持久化 scope：Mac 的 hostId 优先；旧配对凭据没有 hostId（该字段
  /// 才引入，Keychain 里的凭据可能更旧）时回退到配对钉住的 leafPin（端点指纹）。
  /// 两者都缺时才放弃持久化。
@@ -377,8 +413,17 @@ final class LinkService: ObservableObject {
  /// wrong token to the second caller (mux upgrade 401 → reconnect loops).
     var authInFlightByPurpose: [String: Task<String, Error>] = [:]
 
-    init() {
-        credentials = store.load()
+    /// - Parameters:
+    ///   - profileStore: 档案列表（默认进程级 `shared`；单测注入内存实现）。
+    ///   - apiTokenStore: api token 持久化（默认 `shared`；单测注入内存实现，避免写 hosted 宿主 Keychain）。
+    /// 冷启动绑定 `current`（`lastUsedAt` 最大者，AC-08）：首次访问会触发首启迁移
+    ///（旧单条凭据 → 第 1 个档案，IMP-1），所以 IMP-6 启动时**不必**再调 `bind`。没有档案 = 未配对。
+    init(profileStore: MacProfileStore = .shared, apiTokenStore: APITokenStore = .shared) {
+        self.profileStore = profileStore
+        self.apiTokenStore = apiTokenStore
+        let current = profileStore.current
+        credentials = current?.credentials
+        boundProfileId = current?.id
         #if DEBUG
         startLinkDumpIfNeeded()
         #endif
@@ -908,11 +953,17 @@ final class LinkService: ObservableObject {
         return (supportsMuxRPC, takeoverWindowMs)
     }
 
- /// Persists freshly minted pairing credentials and (re)starts the connection
- /// loop. Shared by QR/manual pairing and the M2a pairing-code redeem flow.
+ /// 新配对凭据上线（QR / 手动 / 配对码兑换共用）：拆旧连接 → 以新凭据重置连接状态 → 走现有连接流程。
+    /// 多 Mac（DD-04 / DD-08）：新凭据此时**还没有归档**，`adopt` 解除档案绑定（此后写回兜底走旧单条
+    /// `CredentialStore`，行为同旧版）；IMP-6 在 `pair()` / `adopt` 之后把它存成档案（同 hostKey 已有 →
+    /// 更新凭据，否则新建）并调 `bind(profile:)`，由 bind 完成归档后的重绑。
     @discardableResult
     func adopt(credentials: PairingCredentials) -> PairingCredentials {
         let previousScope = apiTokenScope
+ // 先拆旧连接（旧档案的 p1Resume 游标已在 teardown 里写回旧档案），同一时刻只有一条连接。
+        tearDownForRebind()
+        connectionGeneration += 1
+        boundProfileId = nil
         do {
             try store.save(credentials)
         } catch {
@@ -935,23 +986,212 @@ final class LinkService: ObservableObject {
         p1LostAt = nil
  // link-perf L2/L1：重新配对 = 全新能力语境，冷启动探测与
  // 409 保守升级状态一并复位（新插件/新窗口值立即重学）。
- //
- // B-1（审查阻断）：复位「已探测」标记之前必须**取消在飞探测**——否则
- // 旧探测（快照是上一台设备/上一套凭据）会在 ≤0.5s 后落地并写回，把刚
- // adopt 的新凭据顶掉（配对语义损坏 / 需二次扫码）。取消会推进探测代次，
- // 写回处还有代次 + deviceId 双重校验兜底。
-        cancelColdStartCapabilityProbe()
+ // B-1（审查阻断）：复位「已探测」标记之前必须取消在飞探测（`tearDownForRebind` 已做）——否则
+ // 旧探测会在 ≤0.5s 后落地并写回，把刚 adopt 的新凭据顶掉。
         p1ColdStartProbeConsumed = false
         sessionTakeoverWindowObserved = false
         sessionTakeoverWindowMs = nil
         muxConflictAlignEscalated = false
-        p1Resume.discard()
  // 新配对 = 全新端点语境：下一轮必须重新发现（mDNS + /health 探测）。
         endpointsDirty = true
         lastEndpointRefreshAt = nil
         phase = .connecting
         startConnecting()
         return credentials
+    }
+
+    // MARK: - 多 Mac：按档案绑定（DD-04 / AC-03、AC-06）
+
+    /// 把唯一的连接重绑到目标档案（切换 Mac / 新配对归档后）。
+    ///
+    /// 顺序（§5 失败 2「切换竞态」）：递增代次 → 拆除当前连接（`connectTask` / `retryTask` /
+    /// `eventsStream` / ws / mux / p1Channel，p1Resume 游标写回**旧**档案）→ 绑定目标档案
+    ///（`credentials` = 档案凭据，`boundProfileId` = 档案 id，并 `touchUsed` 使之成为 `current`）→
+    /// 重置连接状态（token 只清内存，各档案的持久化 token 按 scope 互不干扰）→ 走**现有**
+    /// `startConnecting()`。拆除是同步的，完成之后才发起新连接；旧代次的迟到回调一律丢弃。
+    /// 「有缓存先显示缓存」是上层（IMP-6/7）的事，连接流程不改（AC-11）。
+    ///
+    /// 调用：IMP-6（切换、配对归档后）。真值：`boundProfileId`、`connectionGeneration`、
+    /// `profileStore.current`、随后 `phase` 的变化。返回新的连接代次。
+    @discardableResult
+    func bind(profile: MacProfile) -> Int {
+        connectionGeneration += 1
+        tearDownForRebind()
+        profileStore.touchUsed(profile.id)
+        boundProfileId = profile.id
+        credentials = profile.credentials
+        var origin = profile.credentials.origin
+        while origin.hasSuffix("/") { origin.removeLast() }
+        AppSettings.lastOrigin = origin
+        attempt = 0
+        manuallyDisconnected = false
+        p1FellBackToLegacy = false
+        p1SilentResume = false
+        p1LostAt = nil
+        p1ColdStartProbeConsumed = false
+        sessionTakeoverWindowObserved = false
+        sessionTakeoverWindowMs = nil
+        muxConflictAlignEscalated = false
+        endpointsDirty = true
+        lastEndpointRefreshAt = nil
+        pendingPushTokenProfileIds.remove(profile.id)
+        phase = .connecting
+        startConnecting()
+        return connectionGeneration
+    }
+
+    /// 解除绑定：拆连接 + `boundProfileId = nil` + `phase = .unpaired`。
+    /// **不删** store 里的档案、**不清**任何持久化 token（删档案是 IMP-6 解绑流程的事，DD-05）。
+    /// 调用：`clearPairing()`（最后一台也解绑）、IMP-6 删当前档案后。
+    func unbind() {
+        connectionGeneration += 1
+        tearDownForRebind()
+        credentials = nil
+        boundProfileId = nil
+        manuallyDisconnected = false
+        lastErrorText = nil
+        activeRoundReason = nil
+        phase = .unpaired
+    }
+
+    /// 切换 / 解绑 / 新配对共用的拆除：取消在飞任务、关传输、清本连接的内存态。
+    /// 调用时 `boundProfileId` 仍指向**旧**档案，所以 teardown 里的 p1Resume 游标写回归旧档案。
+    /// 退出时 `isConnecting == false`，调用方随后用 `startConnecting()` 发起新连接。
+    private func tearDownForRebind() {
+        connectTask?.cancel()
+        connectTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        transportVerificationTask?.cancel()
+        transportVerificationTask = nil
+        cancelColdStartCapabilityProbe()
+        projV1RemountTarget = nil
+        isConnecting = false
+        cancelRoundWatchdog()
+        needsFollowUpRound = false
+        p1SilentResume = false
+        p1LostAt = nil
+ // 退役旧 `$events` 的全部回调（`failReady` 同款），迟到的帧不能碰新连接。
+        readyHandshakeGeneration &+= 1
+        teardownTransport(reason: "rebind")
+        clearPendingWaterfalls()
+        apiToken = nil
+        apiTokenExpiresAt = nil
+        apiTokenRenewalTask?.cancel()
+        apiTokenRenewalTask = nil
+ // DD-04：在飞的鉴权单飞任务属于旧绑定——取消并清表，新绑定不得等到（或复用）旧 Mac 的 token。
+        for task in authInFlightByPurpose.values { task.cancel() }
+        authInFlightByPurpose = [:]
+    }
+
+    /// 异步回调的代次校验（DD-04）：只接受「发起时的代次仍是当前」的结果。
+    /// 用法：在 await 之前 `let gen = connectionGeneration`，写回之前 `guard isCurrentGeneration(gen)`。
+    func isCurrentGeneration(_ generation: Int) -> Bool {
+        generation == connectionGeneration
+    }
+
+    /// 把更新后的凭据写回**绑定的档案**（DD-04；替代旧的「写唯一凭据」）。
+    /// 没有绑定档案（新配对尚未归档 / 单测 seam 直接设凭据）时沿旧路径写旧单条 `CredentialStore`，行为同旧版。
+    /// 调用：本类所有凭据写回点（ticket / epoch / sid 轮换、origin 切换、端点刷新、CA 迁移、冷启探测）。
+    /// 真值：档案 `credentials`（Keychain `device-credentials-multi`）。
+    private func commitCredentials(_ updated: PairingCredentials) {
+        credentials = updated
+        guard let id = boundProfileId else {
+            try? store.save(updated)
+            return
+        }
+        profileStore.update(id: id) { $0.credentials = updated }
+    }
+
+    /// 把连接结果写回绑定档案（AC-04 / AC-12 / AC-24 的真值：`lastOutcome`，连接成功同时写 `lastSeenAt`）。
+    /// 状态迁移（设计 §4 / DD-17）：成功 → `online`；全部候选拒绝 → `needsRepair`；
+    /// `disconnected` 从 `never` / `online` / `disconnected` 迁入（首轮失败 `connecting → disconnected`、
+    /// 断开检测后第一轮自动重试失败 `online → disconnected`、手动断开立即 disconnected）；
+    /// 已处于 `needsRepair` 的档案不被超时 / 传输失败覆盖。未绑定时无事。
+    func recordProfileOutcome(_ outcome: MacProfileOutcome) {
+        guard let id = boundProfileId else { return }
+        recordProfileOutcome(outcome, for: id)
+    }
+
+    /// 指定档案版本（token 广播 / 补报给**非当前**档案置 `needsRepair` 时用；规则同上）。
+    func recordProfileOutcome(_ outcome: MacProfileOutcome, for id: UUID) {
+        if outcome == .disconnected, let profile = profileStore.profile(id: id), profile.lastOutcome == .needsRepair {
+            return
+        }
+        profileStore.update(id: id) { profile in
+            profile.lastOutcome = outcome
+            if outcome == .online { profile.lastSeenAt = Date() }
+        }
+    }
+
+    /// 一元 HTTPS 请求的描述（`unaryJSON` 的入参；单测 seam `unaryFetchForTesting` 按它分发）。
+    struct UnaryRequest {
+        var origin: URL
+        var method: String
+        var path: String
+        var headers: [String: String] = [:]
+        var body: JSONValue? = nil
+        var leafPin: String?
+        var caCertBase64: String? = nil
+        var timeout: TimeInterval = 20
+    }
+
+    /// 多 Mac 新增路径共用的一元请求入口：有 seam 走 seam，否则 `HTTPSClient.json`。
+    func unaryJSON(_ request: UnaryRequest) async throws -> (status: Int, json: JSONValue) {
+        if let seam = unaryFetchForTesting {
+            return try await seam(request)
+        }
+        let response = try await HTTPSClient.json(
+            origin: request.origin,
+            method: request.method,
+            path: request.path,
+            headers: request.headers,
+            body: request.body,
+            leafPin: request.leafPin,
+            caCertBase64: request.caCertBase64,
+            timeout: request.timeout
+        )
+        return (response.status, response.json)
+    }
+
+    /// 连接建立后读 `/health.hostName` 刷新**绑定档案**的电脑名（DD-06 / BASIS-10、22 / AC-22）。
+    /// 非空且与档案 `computerName` 不同才写；别名优先级由 `MacProfile.displayName` 负责，这里不碰别名。
+    /// 调用：`connectOnce` 连接成功后；IMP-6 可手动调。真值：档案 `computerName`。
+    /// 迟到结果（代次已变）丢弃；拿不到（旧插件无字段 / 请求失败）不动档案。
+    func refreshHostName() async {
+        guard let credentials, let origin = credentials.originURL, boundProfileId != nil else { return }
+        let generation = connectionGeneration
+        let response = try? await unaryJSON(UnaryRequest(
+            origin: origin,
+            method: "GET",
+            path: "/health",
+            leafPin: credentials.leafPin,
+            caCertBase64: credentials.caCertBase64,
+            timeout: 4
+        ))
+        guard generation == connectionGeneration, let response, response.status == 200 else { return }
+        applyHostName(from: response.json)
+    }
+
+    /// 把 `/health` 文档里的 `hostName` 写进绑定档案（`refreshHostName` 的写回点）。
+    /// 返回是否写了档案。
+    @discardableResult
+    func applyHostName(from health: JSONValue) -> Bool {
+        let hostName = (health["hostName"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostName.isEmpty, let id = boundProfileId else { return false }
+        guard let profile = profileStore.profile(id: id), profile.computerName != hostName else { return false }
+        profileStore.update(id: id) { $0.computerName = hostName }
+        return true
+    }
+
+    /// 连接成功后的档案写回（`connectOnce` 连接成功处调用）：`online` + `lastSeenAt`，
+    /// 并清掉该档案的「待补报 token」标记——AppModel 既有的 `$phase` 观察会在 `isConnected` 时重发当前档案。
+    private func noteProfileConnected() {
+        recordProfileOutcome(.online)
+        if let id = boundProfileId {
+            pendingPushTokenProfileIds.remove(id)
+        }
     }
 
  // MARK: - Auth tokens (ECDSA-P256 challenge/verify)
@@ -1031,10 +1271,11 @@ final class LinkService: ObservableObject {
         apiTokenRenewalTask = Task { [weak self] in
             defer { self?.apiTokenRenewalTask = nil }
             guard let self else { return }
+            let generation = self.connectionGeneration
  // 让出冷启动首屏关键路径：列表/首帧通常 1.5s 内落地，续期只是后台保鲜，
  // 不要和 early session/list 抢同一条 relay 连接（省得把 T2 重新拉长）。
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !Task.isCancelled, self.phase.isConnected else { return }
+            guard !Task.isCancelled, self.isCurrentGeneration(generation), self.phase.isConnected else { return }
             linkDebug("api token renewal (remaining < 20min)")
             _ = try? await self.ensureAPIToken(forceRefresh: true)
         }
@@ -1056,24 +1297,63 @@ final class LinkService: ObservableObject {
             return try await self.performAuthentication(purpose: purpose, timeout: timeout, originOverride: originOverride)
         }
         authInFlightByPurpose[inFlightKey] = task
-        defer { authInFlightByPurpose[inFlightKey] = nil }
+        defer {
+ // 只清自己的那一项：bind 已清表并可能为新绑定登记了新任务，旧任务的退出不得把它清掉。
+            if authInFlightByPurpose[inFlightKey] == task { authInFlightByPurpose[inFlightKey] = nil }
+        }
         return try await task.value
     }
 
     private func performAuthentication(purpose: String, timeout: TimeInterval, originOverride: URL? = nil) async throws -> String {
         guard let credentials, let origin = originOverride ?? credentials.originURL else { throw LinkError.notPaired }
-        let challenge = try await HTTPSClient.json(
+        let generation = connectionGeneration
+        let minted = try await challengeVerify(
+            credentials: credentials,
+            origin: origin,
+            purpose: purpose,
+            timeout: timeout,
+            traceHeaders: currentTraceHeaders()
+        )
+ // DD-04：迟到的鉴权结果（await 期间已切到别的档案）不写回——token 原样返回给发起方，
+ // 由它自己的代次校验丢弃；否则会把上一台 Mac 的 token 记到当前 scope 下。
+        guard generation == connectionGeneration else { return minted.token }
+        if purpose == "api" {
+            apiToken = minted.token
+            apiTokenExpiresAt = minted.expiresAt
+ // T2(B2)：认证成功后落盘，供下一次冷启动直接复用。
+            persistAPIToken(minted.token, expiresAt: minted.expiresAt)
+        }
+        return minted.token
+    }
+
+    /// challenge/verify 换回的短期 token。
+    struct MintedToken {
+        var token: String
+        var expiresAt: Date
+    }
+
+    /// 一次 challenge/verify 往返（**不碰** LinkService 的 token 状态）：当前连接的鉴权与多 Mac 的
+    /// 「给别的档案取一次性 api token」（DD-09 token 广播 / DD-10 解绑请求）共用。
+    /// 401 一律按「凭据被拒」抛错（消息里带服务端 error 码，含 `auth/revoked`），由调用方决定处置。
+    func challengeVerify(
+        credentials: PairingCredentials,
+        origin: URL,
+        purpose: String,
+        timeout: TimeInterval,
+        traceHeaders: [String: String]
+    ) async throws -> MintedToken {
+        let challenge = try await unaryJSON(UnaryRequest(
             origin: origin,
             method: "POST",
             path: "/auth/challenge",
  // netlog T-02：握手/鉴权也属于本轮连接，带当前 trace（旧插件忽略未知头）。
             headers: ["authorization": "Bearer \(credentials.credential)"]
-                .merging(currentTraceHeaders()) { _, new in new },
+                .merging(traceHeaders) { _, new in new },
             body: .object(["purpose": .string(purpose)]),
             leafPin: credentials.leafPin,
             caCertBase64: credentials.caCertBase64,
             timeout: timeout
-        )
+        ))
         guard challenge.status == 200,
               challenge.json["ok"]?.boolValue == true,
               let challengeId = challenge.json["challengeId"]?.stringValue,
@@ -1090,11 +1370,11 @@ final class LinkService: ObservableObject {
         } catch {
             throw LinkError.transport(L10n.f("设备密钥签名失败: %@", error.localizedDescription))
         }
-        let verify = try await HTTPSClient.json(
+        let verify = try await unaryJSON(UnaryRequest(
             origin: origin,
             method: "POST",
             path: "/auth/verify",
-            headers: currentTraceHeaders(),
+            headers: traceHeaders,
             body: .object([
                 "challengeId": .string(challengeId),
                 "signature": .string(signature),
@@ -1102,26 +1382,20 @@ final class LinkService: ObservableObject {
             leafPin: credentials.leafPin,
             caCertBase64: credentials.caCertBase64,
             timeout: timeout
-        )
+        ))
         guard verify.status == 200,
               verify.json["ok"]?.boolValue == true,
               let token = verify.json["token"]?.stringValue else {
             let code = verify.json["error"]?.stringValue ?? "unknown"
             throw LinkError.transport(L10n.f("设备认证失败（%@），请重新配对", code))
         }
-        if purpose == "api" {
-            apiToken = token
-            let expiresAt: Date
-            if let expires = verify.json["expiresAt"]?.intValue {
-                expiresAt = Date(timeIntervalSince1970: TimeInterval(expires) / 1000)
-            } else {
-                expiresAt = Date().addingTimeInterval(600)
-            }
-            apiTokenExpiresAt = expiresAt
- // T2(B2)：认证成功后落盘，供下一次冷启动直接复用。
-            persistAPIToken(token, expiresAt: expiresAt)
+        let expiresAt: Date
+        if let expires = verify.json["expiresAt"]?.intValue {
+            expiresAt = Date(timeIntervalSince1970: TimeInterval(expires) / 1000)
+        } else {
+            expiresAt = Date().addingTimeInterval(600)
         }
-        return token
+        return MintedToken(token: token, expiresAt: expiresAt)
     }
 
  // MARK: - CA trust migration (v0.1.1 C)
@@ -1146,6 +1420,7 @@ final class LinkService: ObservableObject {
               let origin = current.originURL else { return }
         caTrustMigrationInFlight = true
         defer { caTrustMigrationInFlight = false }
+        let generation = connectionGeneration
         do {
             let health = try await HTTPSClient.json(
                 origin: origin,
@@ -1159,12 +1434,13 @@ final class LinkService: ObservableObject {
                   !caCert.isEmpty,
                   let data = Data(base64Encoded: caCert, options: [.ignoreUnknownCharacters]),
                   !data.isEmpty else { return }
- // The connection may have re-paired / rotated origin while the fetch
- // was in flight: only stamp the same device's current credential.
-            guard var latest = credentials, latest.deviceId == current.deviceId else { return }
+ // The connection may have re-paired / rotated origin / switched Mac while the fetch
+ // was in flight: only stamp the same device of the **current** binding generation
+ //（A→B→A 时 deviceId 相同但代次已变，只比 deviceId 不够）.
+            guard generation == connectionGeneration,
+                  var latest = credentials, latest.deviceId == current.deviceId else { return }
             latest.caCertBase64 = caCert
-            credentials = latest
-            try? store.save(latest)
+            commitCredentials(latest)
             #if DEBUG
             print("[dshm] ca-trust migrated: device=\(latest.deviceId.prefix(8)) caCertLen=\(caCert.count)")
             #endif
@@ -1209,16 +1485,26 @@ final class LinkService: ObservableObject {
  // 显式发起连接：丢弃旧的补轮请求（DD-14），由本次轮次负责。
         needsFollowUpRound = false
         connectTask?.cancel()
+ // DD-17：首轮（绑定 / 切换 / 冷启动 / 配对完成）对界面呈现「连接中」；在飞轮次不重启时不动上面的原因。
+        activeRoundReason = "manual"
+        spawnConnectRound()
+    }
+
+    /// 起一轮连接（`startConnecting` / `reconnectNow` / P1 关闭补轮共用；退避补轮同款语义）。
+    /// 单测 seam `connectRoundForTesting` 非 nil 时执行它而不触网。
+    private func spawnConnectRound() {
         connectTask = Task { [weak self] in
-            await self?.connectOnce()
+            guard let self else { return }
+            if let round = self.connectRoundForTesting {
+                await round()
+            } else {
+                await self.connectOnce()
+            }
         }
     }
 
     func reconnectNow(reason: String = "manual") {
         guard credentials != nil else { return }
- // netlog T-02：记录本轮触发原因（pageEnter/sceneActive/pathChange/manual），
- // 由下一次 `connectOnce` 消费到 `round.start.reason`。
-        pendingRoundReason = reason
  // task-2: page enter + scenePhase + path change can all request a reconnect
  // in the same few milliseconds; restarting a just-started round would cancel
  // the candidate that is about to win. (An explicit user retry after a long
@@ -1228,6 +1514,13 @@ final class LinkService: ObservableObject {
             return
         }
         lastReconnectRequestAt = Date()
+ // netlog T-02：记录本轮触发原因（pageEnter/sceneActive/pathChange/manual），
+ // 由下一次 `connectOnce` 消费到 `round.start.reason`。
+ // DD-17：放在去抖之后——被去抖掉的请求不得改写在飞轮次的原因（在飞轮次尚未消费时会把
+ // 用户主动重连的 `manual` 改成 sceneActive，界面层据此判定「连接中」）。
+        pendingRoundReason = reason
+ // DD-17：立即对界面可见（不等轮次真正开始，避免「已断开 → 连接中」之间闪一帧）。
+        activeRoundReason = reason
         retryTask?.cancel()
         retryTask = nil
         attempt = 0
@@ -1245,9 +1538,7 @@ final class LinkService: ObservableObject {
         isConnecting = false
         connectTask?.cancel()
         phase = .connecting
-        connectTask = Task { [weak self] in
-            await self?.connectOnce()
-        }
+        spawnConnectRound()
     }
 
  // MARK: - DD-16 客户端回滚：projV1 开关运行中变化 → 受控重挂
@@ -1572,8 +1863,10 @@ final class LinkService: ObservableObject {
         transportVerificationTask?.cancel()
         transportVerificationTask = Task { [weak self] in
             guard let self else { return }
+            let generation = self.connectionGeneration
             let alive = await self.probeCurrentOriginHealth(timeout: 1.2)
-            guard !Task.isCancelled, self.phase.isConnected, !self.isConnecting else { return }
+            guard !Task.isCancelled, self.isCurrentGeneration(generation),
+                  self.phase.isConnected, !self.isConnecting else { return }
             if alive {
                 self.linkDebug("unary firstByte timeout (" + endpoint + ") but fresh /health ok; keeping transport")
                 return
@@ -1602,7 +1895,14 @@ final class LinkService: ObservableObject {
         }
     }
 
+    /// 断开当前连接。`clearCredentials == false`：手动断开——保留凭据与档案，`phase = .disconnected`，
+    /// 绑定档案 `lastOutcome → disconnected`（AC-04）。`true`：等同 `unbind()`——解绑、`phase = .unpaired`，
+    /// **不删档案、不清持久化 token**（删档案与分区数据由 IMP-6 调 `MacProfileStore.purgeUserData`）。
     func disconnect(clearCredentials: Bool) {
+        if clearCredentials {
+            unbind()
+            return
+        }
         connectTask?.cancel()
         connectTask = nil
         retryTask?.cancel()
@@ -1629,27 +1929,27 @@ final class LinkService: ObservableObject {
         apiTokenExpiresAt = nil
         apiTokenRenewalTask?.cancel()
         apiTokenRenewalTask = nil
-        if clearCredentials {
- // T2(B2)：解绑/repair 时本机持久化的 api token 一并清除，
- // 不得在重新配对后残留可用凭据。
-            apiTokenStore.clearAll()
-            store.clear()
-            credentials = nil
-            phase = .unpaired
-        } else {
-            manuallyDisconnected = true
-            phase = .disconnected
-        }
+        manuallyDisconnected = true
+ // DD-17：手动断开不起任何轮、不后台重试（守卫 `!manuallyDisconnected`），档案立即 `disconnected`；
+ // 在飞轮次一并作废，直到点「重连」走 `reconnectNow`（清标志）或重新绑定。
+        activeRoundReason = nil
+        phase = .disconnected
+        recordProfileOutcome(.disconnected)
     }
 
+    /// 「清除配对」= 解绑当前档案的连接（多 Mac DD-04/05：连接层只解绑，不删 store 里的档案、不清 token；
+    /// 「最后一台也解绑」由 IMP-6 调 `MacProfileStore.purgeUserData` / `clearAll`）。
+    /// 调用：设置页「清除配对并重新配对」、`AppModel.startOverPairing`、push-token 上报收到 `auth/revoked`。
     func clearPairing() {
-        disconnect(clearCredentials: true)
+        unbind()
     }
 
     func scheduleReconnect() {
         guard credentials != nil, !manuallyDisconnected else { return }
  // netlog T-02：退避触发的下一轮记为 backoff（`round.start.reason`）。
         pendingRoundReason = "backoff"
+ // DD-17：退避轮不是「连接中」类轮——等待与在飞期间界面按档案结果呈现（已断开 / 在线），不翻成「连接中」。
+        activeRoundReason = "backoff"
         retryTask?.cancel()
         attempt += 1
  // Any scheduled round is visible: the silent resume window is over.
@@ -1670,10 +1970,20 @@ final class LinkService: ObservableObject {
             bootWindow: bootWindow
         ))
         phase = .reconnecting(attempt: attemptNumber)
+ // DD-17：这里**不**写档案 `disconnected`。本函数既在轮次失败出口调用，也在传输丢失瞬间
+ //（P1 lost / mux 关闭）与 DD-14 补轮调用；设计要求「断开瞬间不改状态，第一轮自动重试失败才
+ // 判已断开」，档案写入只在 `connectOnce` 的轮次失败出口（`roundFailureSummary` 同一时点）。
+ // `online` 的 Mac 在第一轮自动重试期间仍显示「在线」、不出横幅，靠的就是这一点。
+        let generation = connectionGeneration
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayMs * 1_000_000))
-            guard let self, !Task.isCancelled else { return }
-            await self.connectOnce()
+ // DD-04：退避期间可能已切换 / 解绑（A→B→A 亦然），旧代次的补轮不得再起连接。
+            guard let self, !Task.isCancelled, self.isCurrentGeneration(generation) else { return }
+            if let round = self.connectRoundForTesting {
+                await round()
+            } else {
+                await self.connectOnce()
+            }
         }
     }
 
@@ -1691,6 +2001,8 @@ final class LinkService: ObservableObject {
             return
         }
         isConnecting = true
+ // DD-04：本轮归属的绑定代次；切换 / 解绑 / 重新配对后旧轮次静默退出，不再写任何状态。
+        let roundGeneration = connectionGeneration
  // DD-08：轮次无进展看门狗。本轮任一候选的拨号/TCP/TLS/鉴权/HTTP/welcome
  // 进展都会刷新 `lastRoundProgressAt`；超过阈值无进展则强制一次「并行发现
  // + 重新挑战」（见 `forceRechallengeAfterStall`）。轮次出口取消。
@@ -1722,12 +2034,17 @@ final class LinkService: ObservableObject {
  // 没有可拨地址：补轮也不会成功，清掉标志（DD-14）。
             needsFollowUpRound = false
             phase = .needsRepair(L10n.t("配对凭据没有可用的服务器地址，请重新配对"))
+            recordProfileOutcome(.needsRepair)
             return
         }
  // netlog T-02：每轮连接生成一个 traceId（AC-11），并消费本轮触发原因。
  // 之后本轮的握手/鉴权/upgrade/unary 都从这里取值透传给 Mac。
         let roundReason = pendingRoundReason
         pendingRoundReason = "manual"
+        activeRoundReason = roundReason
+ // DD-17：轮次出口把本轮原因清掉——仅当它仍是本轮的（出口里 `scheduleReconnect()` 已换成 backoff、或被
+ // `reconnectNow` / `disconnect` / `bind` 换成新值时不碰，避免旧轮次的收尾覆盖新轮次的原因）。
+        defer { if activeRoundReason == roundReason { activeRoundReason = nil } }
         let trace = RoundTrace.next()
         roundTrace = trace
         roundFailureDetails.removeAll()
@@ -1903,6 +2220,11 @@ final class LinkService: ObservableObject {
  // distinct candidate actually attempted in this round.
             let attemptIndex = attemptedOriginKeys.count - 1
             let attemptCount = max(queue.count, dialCandidates.count)
+            if !isCurrentGeneration(roundGeneration) {
+ // DD-04：本轮属于已拆除的绑定——静默退出；`isConnecting` / 补轮标志现在属于新绑定的轮次，不碰。
+                recordRoundEnd(outcome: "stale", startedAt: roundStartedAt, trace: trace)
+                return
+            }
             if Task.isCancelled {
                 isConnecting = false
  // DD-14：被取消的轮次（关闭/看门狗/新轮次顶替）从出口补一轮，
@@ -1996,6 +2318,11 @@ final class LinkService: ObservableObject {
                 coldStartOptimistic: isColdStartRound
             ) {
             case .connected(let bumpGeneration):
+ // DD-04：握手期间已切换 / 解绑——旧传输已被 bind 的 teardown 关闭（onClose 已摘），这里不写任何状态。
+                guard isCurrentGeneration(roundGeneration) else {
+                    recordRoundEnd(outcome: "stale", startedAt: roundStartedAt, trace: trace)
+                    return
+                }
                 linkDebug("round: connected " + Self.originLabel(origin))
                 #if DEBUG
                 ScrollHitchProbe.mark("e2eDialResult", [
@@ -2086,6 +2413,9 @@ final class LinkService: ObservableObject {
  // 连接成功即把 Mac 当前端点写回持久化候选（网络再变时手里是新地址）。
                 endpointsDirty = false
                 refreshEndpointsAfterConnect(origin: origin)
+ // 多 Mac：连接结果写回绑定档案（`online` + `lastSeenAt`），并读 `/health.hostName` 刷新电脑名（AC-22）。
+                noteProfileConnected()
+                Task { [weak self] in await self?.refreshHostName() }
                 recordRoundEnd(outcome: "connected", startedAt: roundStartedAt, trace: trace)
                 return
             case .credentialRejected(let reason):
@@ -2287,6 +2617,12 @@ final class LinkService: ObservableObject {
                 linkDebug("round: convergence consumed, remaining=[" + queue.map { Self.originLabel($0) }.joined(separator: ",") + "]")
             }
         }
+        if !isCurrentGeneration(roundGeneration) {
+ // DD-04：最后一个候选返回时绑定已变（切换 / 解绑 / 重新配对）——不碰 isConnecting、
+ // 不写 phase、不补轮、不重连，它们现在属于新绑定的轮次。
+            recordRoundEnd(outcome: "stale", startedAt: roundStartedAt, trace: trace)
+            return
+        }
         isConnecting = false
         if Task.isCancelled {
  // DD-14：同上——轮次出口按现有退避补一轮（0.3s 去抖）。
@@ -2304,6 +2640,8 @@ final class LinkService: ObservableObject {
  // 需要重新配对：补轮不会成功，清掉标志（DD-14）。
             needsFollowUpRound = false
             phase = .needsRepair(credentialRejections.last ?? L10n.t("配对凭据被拒绝，请重新配对"))
+ // AC-12：档案 `lastOutcome = needsRepair` 是「需要重新配对」的真值（横幅按钮 / 解绑确认文案据此分流）。
+            recordProfileOutcome(.needsRepair)
             recordRoundEnd(outcome: "allFailed", startedAt: roundStartedAt, trace: trace)
             return
         }
@@ -2315,6 +2653,12 @@ final class LinkService: ObservableObject {
  // One-line, actionable reason (cross-network req 4): the list banner shows
  // `statusDetail`, so it must never be empty or a generic 「重连中」.
         lastErrorText = Self.roundFailureSummary(classes: failureClasses, details: failures)
+ // DD-17（DEC-26）：一轮以超时 / 传输失败结束 = 判「已断开」的时点——把档案写成 `disconnected`
+ //（首轮 `never → disconnected`、断开后第一轮自动重试失败 `online → disconnected`；
+ // 已是 `needsRepair` 的档案由 `recordProfileOutcome` 内部守卫保护、不被覆盖）。
+ // 之后 `scheduleReconnect()` 按现有退避在后台继续尝试，期间档案保持 `disconnected`，
+ // 任一轮成功 → `noteProfileConnected()` 写回 `online`。
+        recordProfileOutcome(.disconnected)
         linkDebug("round: all candidates failed classes=[" + failureClasses.map(\.rawValue).joined(separator: ",") + "]")
  // Remember a different starting origin for the next round so a dead
  // address does not always head the list.
@@ -2520,6 +2864,7 @@ final class LinkService: ObservableObject {
  /// 凭据（`PairingCredentials` 含 origin/deviceId/credential/ticket）。
     private func performColdStartCapabilityProbe(primaryOrigin: URL?, generation: Int) async {
         guard let current = credentials else { return }
+        let binding = connectionGeneration
  // 主候选优先；无候选时退回持久化的 origin（旧调用语义）。
         guard let origin = primaryOrigin ?? current.originURL else { return }
         linkDebug("cold-probe: target=" + (origin.host ?? "?"))
@@ -2554,6 +2899,7 @@ final class LinkService: ObservableObject {
  // 注释里承诺的「结果不得写回已失效的凭据语境」的真正落点。
             guard !Task.isCancelled,
                   coldProbeGeneration == generation,
+                  binding == connectionGeneration,
                   let latest = credentials,
                   latest.deviceId == current.deviceId else {
                 linkDebug("cold-probe: 结果已过期（取消/代次变化/凭据已换），整份丢弃不写回")
@@ -2575,11 +2921,11 @@ final class LinkService: ObservableObject {
             var updated = latest
             updated.supportsMuxRPC = capabilities.supportsMuxRPC
             updated.takeoverWindowMs = capabilities.takeoverWindowMs
-            credentials = updated
             if let persist = p1ColdStartProbePersist {
+                self.credentials = updated
                 persist(updated)
             } else {
-                try? store.save(updated)
+                commitCredentials(updated)
             }
             linkDebug(
                 "cold-probe: supportsMuxRPC=" + (capabilities.supportsMuxRPC ? "1" : "0")
@@ -2706,6 +3052,7 @@ final class LinkService: ObservableObject {
         let port = UInt16(origin.port ?? 443)
  // netlog T-02：本候选的阶段计时基准（stages 记录各阶段完成时刻，相对拨号开始）。
         let stageStart = Date()
+        let generation = connectionGeneration
 
  // cold start <1s（第二级）：TCP+TLS 建立与 mux token 的
  // challenge/verify 互不依赖。真机拆解显示 TLS 段 ~300ms、auth 段 ~100ms，
@@ -2744,7 +3091,7 @@ final class LinkService: ObservableObject {
             apiTokenPrefetch.cancel()
             wsPrepare.cancel()
             ws.close()
-            self.ws = nil
+            if self.ws === ws { self.ws = nil }
             let reason = NetworkErrorInterpreter.message(for: error)
             if isCredentialRejection(error) { return .credentialRejected(reason) }
  // Cross-network: `503 {error:"host/inactive"}` means this origin's
@@ -2760,11 +3107,11 @@ final class LinkService: ObservableObject {
         dialStages["authMs"] = max(0, Int(Date().timeIntervalSince(stageStart) * 1000))
         dialAuthMode = "ecdsa"
         dialResumeMode = "-"
-        if Task.isCancelled {
+        if Task.isCancelled || !isCurrentGeneration(generation) {
             apiTokenPrefetch.cancel()
             wsPrepare.cancel()
             ws.close()
-            self.ws = nil
+            if self.ws === ws { self.ws = nil }
             return .failed(L10n.t("已取消"))
         }
 
@@ -2772,7 +3119,7 @@ final class LinkService: ObservableObject {
             try await wsPrepare.value
         } catch {
             apiTokenPrefetch.cancel()
-            self.ws = nil
+            if self.ws === ws { self.ws = nil }
             let reason = NetworkErrorInterpreter.message(for: error)
             if isCredentialRejection(error) { return .credentialRejected(reason) }
             let failureClass = Self.failureClass(for: error)
@@ -2787,7 +3134,7 @@ final class LinkService: ObservableObject {
             try await ws.upgrade(timeout: timeout)
         } catch {
             apiTokenPrefetch.cancel()
-            self.ws = nil
+            if self.ws === ws { self.ws = nil }
             let reason = NetworkErrorInterpreter.message(for: error)
             if isCredentialRejection(error) { return .credentialRejected(reason) }
  // A 5xx upgrade refusal is a fast reject (plugin/gateway state), not a
@@ -2800,7 +3147,7 @@ final class LinkService: ObservableObject {
  // DD-08：HTTP upgrade（101）完成。
         noteRoundProgress("legacy:upgrade")
         dialStages["upgradeMs"] = max(0, Int(Date().timeIntervalSince(stageStart) * 1000))
-        guard self.ws === ws else {
+        guard self.ws === ws, isCurrentGeneration(generation) else {
             apiTokenPrefetch.cancel()
             return .failed(L10n.t("连接被取消"))
         }
@@ -2825,7 +3172,8 @@ final class LinkService: ObservableObject {
                 try await self.openEventsAndWaitReady(mux: mux, timeout: timeout)
                 self.linkDebug("events ready (background handshake after connected)")
             } catch {
-                guard !Task.isCancelled, self.mux === mux, self.phase.isConnected else { return }
+                guard !Task.isCancelled, self.isCurrentGeneration(generation),
+                      self.mux === mux, self.phase.isConnected else { return }
                 self.linkDebug("events ready failed after connected: " + NetworkErrorInterpreter.message(for: error))
                 self.handleTransportLost(error: LinkError.transport(L10n.t("$events 未就绪，重新连接")))
             }
@@ -2854,6 +3202,7 @@ final class LinkService: ObservableObject {
         let resume = p1ResumeCursor()
  // netlog T-02：本候选的阶段计时基准（stages 记录各阶段完成时刻，相对拨号开始）。
         let stageStart = Date()
+        let generation = connectionGeneration
 
  // DD-12：票据本地 exp 预检 + ECDSA token 与 hello 并行预取。
  //
@@ -2929,7 +3278,7 @@ final class LinkService: ObservableObject {
         var retriedReconnect = false
 
         while true {
-            if Task.isCancelled {
+            if Task.isCancelled || !isCurrentGeneration(generation) {
                 channel.disconnect(reason: "cancelled")
                 return .failed(L10n.t("已取消"))
             }
@@ -2951,6 +3300,13 @@ final class LinkService: ObservableObject {
                 noteRoundProgress("p1:welcome")
                 dialStages["welcomeMs"] = max(0, Int(Date().timeIntervalSince(stageStart) * 1000))
                 dialResumeMode = welcome.resume.mode.rawValue
+ // DD-04：握手期间已切换 / 解绑——这条通道属于旧绑定，关掉即退，不占 p1Channel 槽位
+                guard isCurrentGeneration(generation) else {
+                    channel.onClose = nil
+                    channel.discardAllStreams()
+                    channel.disconnect(reason: "stale")
+                    return .failed(L10n.t("已取消"))
+                }
                 p1Channel = channel
                 channel.onClose = { [weak self] failure in
                     self?.handleP1Close(failure)
@@ -3126,8 +3482,7 @@ final class LinkService: ObservableObject {
         credentials.p1Epoch = welcome.epoch
         credentials.p1Sid = Int(clamping: p1Channel?.lastAppliedSid ?? 0)
         credentials.supportsMuxRPC = true
-        self.credentials = credentials
-        try? store.save(credentials)
+        commitCredentials(credentials)
     }
 
  /// DD-12：把本次尝试的凭据切成 ECDSA mux token。
@@ -3224,6 +3579,9 @@ final class LinkService: ObservableObject {
  /// `startConnecting`；hosted 单测与 E2E App 共享 Keychain）。
     func setCredentialsForTesting(_ value: PairingCredentials?) {
         credentials = value
+ // 多 Mac：seam 直接设凭据 = 不绑定档案（init 可能已按 `MacProfileStore.current` 绑定），
+ // 此后写回走旧单条兜底，与旧版 hosted 单测的副作用面一致，不会把测试凭据写进真实档案。
+        boundProfileId = nil
     }
 
  /// 单测 seam：忽略网络路径变化事件。hosted 单测里模拟器启动期的首次
@@ -3250,8 +3608,7 @@ final class LinkService: ObservableObject {
         guard credentials.p1Epoch != resume.logEpoch || credentials.p1Sid != sid else { return }
         credentials.p1Epoch = resume.logEpoch
         credentials.p1Sid = sid
-        self.credentials = credentials
-        try? store.save(credentials)
+        commitCredentials(credentials)
     }
 
  /// Drops the P1 channel without firing the channel `onClose` (caller-initiated
@@ -3327,9 +3684,7 @@ final class LinkService: ObservableObject {
  // 没有在飞轮次：直接起一轮静默 resume（旧行为）；历史补轮请求作废，
  // 由本轮的出口负责后续（DD-14）。
         needsFollowUpRound = false
-        connectTask = Task { [weak self] in
-            await self?.connectOnce()
-        }
+        spawnConnectRound()
     }
 
  /// P1 `$events` subscription loss: the link itself stays ready (`welcome` was
@@ -3349,7 +3704,7 @@ final class LinkService: ObservableObject {
         credentials.origin = PairingOriginSelector.normalizedOriginString(origin)
         self.credentials = credentials
         if persist {
-            try? store.save(credentials)
+            commitCredentials(credentials)
             AppSettings.lastOrigin = credentials.origin
         }
     }
@@ -3387,8 +3742,7 @@ final class LinkService: ObservableObject {
         let next = candidates[(index + 1) % candidates.count]
         guard next != current else { return false }
         credentials.origin = next
-        self.credentials = credentials
-        try? store.save(credentials)
+        commitCredentials(credentials)
         lastErrorText = L10n.f("地址 %@ 连接失败（%@），切换到 %@", current, reason, next)
         return true
     }
@@ -3525,6 +3879,7 @@ final class LinkService: ObservableObject {
             ws.close()
         }
         ws = nil
+        transportTeardownHookForTesting?()
     }
 
  /// The `connect-metrics` string consumed by the E2E bench: unchanged
@@ -3777,6 +4132,7 @@ final class LinkService: ObservableObject {
             networkPathChanged: pathChanged
         ) else { return }
         lastEndpointRefreshAt = Date()
+        let generation = connectionGeneration
         Task { [weak self] in
             guard let self else { return }
             let response = try? await HTTPSClient.json(
@@ -3787,7 +4143,7 @@ final class LinkService: ObservableObject {
                 caCertBase64: current.caCertBase64,
                 timeout: 4
             )
-            guard let response, response.status == 200 else { return }
+            guard let response, response.status == 200, self.isCurrentGeneration(generation) else { return }
             let advertised = Self.healthDeviceEndpoints(from: response.json)
             guard !advertised.isEmpty else { return }
             self.applyAdvertisedEndpoints(advertised, currentOrigin: origin)
@@ -3805,14 +4161,13 @@ final class LinkService: ObservableObject {
         )
         guard !merged.isEmpty, merged != latest.originCandidates else { return nil }
         latest.originCandidates = merged
-        credentials = latest
-        try? store.save(latest)
+        commitCredentials(latest)
         linkDebug("endpoints healed: " + merged.joined(separator: ","))
         return merged
     }
 
  /// DEBUG 一行诊断日志。
-    private func linkDebug(_ message: String) {
+    func linkDebug(_ message: String) {
         #if DEBUG
         NSLog("[LINKHEAL] %@", message)
         #endif

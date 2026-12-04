@@ -32,7 +32,8 @@ protocol APITokenBackend {
 /// 语义：
 /// - `save` 覆盖同一 scope 的记录；
 /// - `load` 只返回剩余有效期 > 5s 的 token（与 `ensureAPIToken` 快路径门槛一致）；
-/// - `clear(scope:)` 精确清除；`clearAll()` 在解绑设备时清全部。
+/// - `clear(scope:)` 精确清除；`clear(hostId:leafPin:)` 解绑一台 Mac 时清它的；
+///   `clearAll()` 全删，多 Mac 后解绑不再用它。
 final class APITokenStore {
     static let shared = APITokenStore()
 
@@ -90,6 +91,18 @@ final class APITokenStore {
         backend.delete(account: Self.account(for: scope))
     }
 
+ /// 清掉**一台 Mac** 的 token（DD-05 / AC-19 解绑用，`MacProfileStore.purgeUserData`
+ /// 调）：优先按 hostId、空则按 leafPin。同时把 leafPin 兜底那条 scope 也清掉——
+ /// 档案凭据后来才拿到 hostId 时，早先的 token 存在 pin scope 下，否则会留下残片。
+    func clear(hostId: String?, leafPin: String?) {
+        clear(scope: Self.scope(hostId: hostId, leafPin: leafPin))
+        let pinScope = Self.scope(hostId: nil, leafPin: leafPin)
+        if pinScope != Self.scope(hostId: hostId, leafPin: leafPin) {
+            clear(scope: pinScope)
+        }
+    }
+
+ /// 全删。多 Mac 后**解绑不再用它**（会波及其它 Mac 的 token），只留给 E2E 重置。
     func clearAll() {
         backend.deleteAll()
     }

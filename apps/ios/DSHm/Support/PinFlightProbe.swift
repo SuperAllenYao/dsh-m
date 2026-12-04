@@ -461,4 +461,30 @@ enum SwipeDebugLog {
         handle?.write(data)
     }
 }
+
+/// DEF-023 定位用探针日志（`DSHM_SCROLL_RESTORE_DEBUG=1`，文件 `scroll-restore-debug.log`）：
+/// 记录列表滚动几何回调的取值序列与多 Mac 切换时保存 / 恢复的偏移，用于对比「切走前稳定值」
+/// 与「保存点读到的值」。仅 DEBUG；不开环境变量时零开销。
+enum ScrollRestoreDebugLog {
+    static let isEnabled = ProcessInfo.processInfo.environment["DSHM_SCROLL_RESTORE_DEBUG"] == "1"
+    private static let lock = NSLock()
+    private static var handle: FileHandle?
+
+    static func log(_ message: String) {
+        guard isEnabled else { return }
+        let line = String(format: "%.3f %@\n", Date().timeIntervalSince1970, message)
+        guard let data = line.data(using: .utf8) else { return }
+        lock.lock(); defer { lock.unlock() }
+        if handle == nil {
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            let url = dir?.appendingPathComponent("scroll-restore-debug.log")
+            if let url {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                handle = try? FileHandle(forWritingTo: url)
+            }
+        }
+        handle?.seekToEndOfFile()
+        handle?.write(data)
+    }
+}
 #endif

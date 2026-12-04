@@ -14,7 +14,8 @@
  * "host": "relay.example.com", "sshPort": 22, "user": "root",
  * "auth": "key", "privateKeyFile": "<home>/.ssh/id_ed25519",
  * "controlPort": 0, "bridgeRange": "30000-30009", "installDir": "/usr/local/bin",
- * "forceReinstall": false, "acceptNewHostKey": false
+ * "forceReinstall": false, "acceptNewHostKey": false,
+ * "updateAddress": false   // 「更新对外地址」: re-init cert/secret with host as the new publicHost (snapshot + restore on failure)
  * }
  * Password auth reads the secret from the environment
  * `DSHM_DEPLOY_SSH_PASSWORD` (never argv/disk).
@@ -28,7 +29,10 @@
  * and records it; the interactive UI confirmation is
  * covered by the unit tests)
  * --dry-run read-only: SSH + fingerprint + preflight + plan, then
- * stop before uploading/installing anything
+ *         stop before uploading/installing anything
+ * --update-address  「更新对外地址」(AC-31): same as "updateAddress": true in
+ *         the input JSON — snapshot, re-init cert/secret with `host` as the new
+ *         publicHost, explicit restart; restores the snapshot on failure
  * --verify <host:port:pin> only run the external healthz+TLS-pin check
  * --jsonout <path> write the final result JSON here (default stdout)
  * --quiet only errors on stderr
@@ -56,6 +60,7 @@ function parseArgs(argv) {
     else if (arg === '--verify') options.verify = argv[++i];
     else if (arg === '--yes' || arg === '-y') options.yes = true;
     else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--update-address') options.updateAddress = true;
     else if (arg === '--quiet') options.quiet = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else {
@@ -70,7 +75,7 @@ function printHelp() {
   process.stderr.write(
     [
       'headless one-click relay deploy (M2b-1)',
-      '  node lib/deploy/cli.js --input deploy.json [--dry-run] [--data-dir dir] [--assets-dir dir] [--yes] [--jsonout path]',
+      '  node lib/deploy/cli.js --input deploy.json [--dry-run] [--update-address] [--data-dir dir] [--assets-dir dir] [--yes] [--jsonout path]',
       '  node lib/deploy/cli.js --verify <host>:<port>:<pin>',
       '',
       'password auth: export DSHM_DEPLOY_SSH_PASSWORD=... (never passed in argv)',
@@ -91,6 +96,7 @@ function readInput(options) {
   }
   delete input.privateKeyFile;
   if (options.dryRun === true) input.dryRun = true;
+  if (options.updateAddress === true) input.updateAddress = true;
   return input;
 }
 

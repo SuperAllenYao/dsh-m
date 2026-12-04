@@ -11,6 +11,22 @@ struct WorkspaceListView: View {
     /// 最近一次横滑结束时刻：抑制「滑动尾随 tap」把刚展开的 rail 关掉（真机缺陷）。
     @State private var lastSwipeEndAt = Date.distantPast
     @State private var showSettings = false
+    // MARK: 多 Mac（IMP-7；读 `app.macController`）
+    /// 改名弹窗的目标档案（稿 #rename / #rename-alias）；非 nil 即弹出系统 alert。
+    @State private var renameTarget: MacProfile?
+    /// 改名输入框内容（预填 `alias ?? computerName ?? ""`）。
+    @State private var renameDraft = ""
+    /// DEF-015：头部切换菜单标签（名字 + 箭头）的实测宽度，推算系统菜单项标题的可用宽度（见 `MacSwitcherPresentation.menuTitle`）。
+    @State private var macMenuLabelWidth: CGFloat = 0
+    /// 解绑确认弹窗的目标档案（稿 #unpair #unpair-offline-confirm #unpair-repair-confirm）。
+    @State private var unpairTarget: MacProfile?
+    /// 改名后的本地提示（「已改名为「X」」/「已恢复为电脑名」）：controller.toast 只有添加 / 解绑两种，这个由视图自己计时。
+    @State private var localToast: String?
+    @State private var localToastTask: Task<Void, Never>?
+    #if DEBUG
+    /// IMP-7 截图自测：设置页出现后直接推进到某台 Mac 的详情。
+    @State private var settingsDebugRoute: MacDetailRoute?
+    #endif
 
     /// 列表主体（header / 缓存横幅 / 内容 / 连接横幅）：拆成独立属性，
     /// 避免 `body` 表达式过大触发 Swift 类型检查超时。
@@ -28,9 +44,15 @@ struct WorkspaceListView: View {
 
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 多 Mac 切换过渡（DD-04 / DEC-23，稿 #connecting）：读 `controller.isTransitioning`
+                //（切换后 0.2 秒），内容区淡一下再回来，不整页重建；头部 / 菜单 / 横幅不动。
+                .opacity(app.macController.isTransitioning ? 0.35 : 1)
+                .animation(.easeInOut(duration: app.macController.transitionDuration), value: app.macController.isTransitioning)
 
-            if !app.link.phase.isConnected {
-                connectionBanner
+            // 底部连接横幅：读 `controller.profiles.count` + `link.phase` + `link.statusDetail` + 当前档案 `lastOutcome`
+            //（稿 #connecting #offline #offline-stale #offline-single #repair）；连上时不显示。
+            if let banner = connectionBanner {
+                connectionBannerView(banner)
                     .padding(.horizontal, Theme.Spacing.pageInset)
                     .padding(.bottom, Theme.Spacing.s)
             }
@@ -62,11 +84,15 @@ struct WorkspaceListView: View {
         }
     }
 
-    /// 生命周期：设置页、进入/离开、下拉刷新。
+    /// 生命周期：设置页、进入/离开、下拉刷新、多 Mac 的弹窗 / 提示条 / 档案切换。
     private var lifecycleList: some View {
         chromeList
         .sheet(isPresented: $showSettings) {
+            #if DEBUG
+            SettingsView(debugInitialRoute: settingsDebugRoute).environmentObject(app)
+            #else
             SettingsView().environmentObject(app)
+            #endif
         }
         .task {
             // task-2 (reconnect < 1s): t0 = page enter. Cancels a pending backoff
@@ -74,8 +100,15 @@ struct WorkspaceListView: View {
             // model asks for the snapshot, so the list request overlaps the mux
             // handshake instead of queueing behind it.
             app.link.handlePageEnter()
+            // 多 Mac：列表视图模型先对齐当前档案（读 `controller.current`；冷启动只换分区键），再接连接。
+            viewModel.profileDidChange(to: app.macController.current)
             viewModel.attach(link: app.link)
             viewModel.start()
+            #if DEBUG
+            // IMP-7 截图自测：伪装「已连上」+ 预置场景（仅带启动参数时生效）。
+            DebugProfileSeed.stageLinkPhase(app.link, controller: app.macController)
+            if let scene = DebugProfileSeed.scene { stageDebugScene(scene) }
+            #endif
             // v6：进列表先叠一次 `$events` 实时运行态（详情页里发生的变化，
             // 返回列表时立刻生效，不等下一次 session/list）。
             viewModel.applyLiveSessionRunning()
@@ -89,6 +122,14 @@ struct WorkspaceListView: View {
             // out when the draft is gone (2.3 b).
             viewModel.refreshBlankCardState()
             viewModel.applyLiveSessionRunning()
+            // 多 Mac（DD-04）：切换前 controller 同步调这个回调，按旧 `current.id` 记住滚动位置。
+            app.macController.onSaveScrollPosition = { [weak controller = app.macController] in
+                let live = listGeometry.scrollView?.contentOffset.y
+                #if DEBUG
+                ScrollRestoreDebugLog.log("SAVE profile=\(controller?.current?.id.uuidString ?? "nil") cached=\(listGeometry.scrollOffset) liveUIScrollView=\(String(describing: live)) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+                #endif
+                viewModel.rememberScrollOffset(listGeometry.scrollOffset, for: controller?.current?.id)
+            }
             // Edge-swipe back has no back-button hook: its flush runs in the
             // detail's onDisappear, which lands ~580 ms after this onAppear
             // (probe-measured). Refresh once more after the pop settles so the
@@ -106,6 +147,121 @@ struct WorkspaceListView: View {
         .refreshable {
             await viewModel.refresh()
         }
+        // 多 Mac：当前档案变了（读 `controller.current`）→ 列表按新档案重载并回到它自己的滚动位置（DEC-23）。
+        .onChange(of: app.macController.current?.id) { _, newId in
+            let previous = app.macController.current
+            guard let previous, previous.id == newId else { return }
+            viewModel.profileDidChange(to: previous)
+            let restore = viewModel.rememberedScrollOffset(for: newId)
+            #if DEBUG
+            ScrollRestoreDebugLog.log("RESTORE-PLAN profile=\(newId?.uuidString ?? "nil") restore=\(String(describing: restore)) cachedNow=\(listGeometry.scrollOffset)")
+            #endif
+            guard let restore, let targetId = newId else { return }
+            // DEF-023：恢复不再按固定延时一次落地。切回瞬间列表还在过渡布局（底部横幅 / 工具栏未就位、
+            // 视口比稳定态高；含置顶 / 草稿时内容高度还会单帧闪变），此刻靠近内容末尾的目标会被 UIKit 截小
+            // 且之后不再补滚。改为：等 120ms（交叉淡入起效）后逐帧按**当前**几何判定（`ScrollRestorePlanner`），
+            // 几何连续 ≥2 帧不变且目标在可滚范围内才落地，否则下一帧再试（有上限）；
+            // 期间档案又变了（快速连续切换）则放弃本次。
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                var attempt = 0
+                var lastGeometry: ScrollRestorePlanner.Geometry?
+                var stableFrames = 0
+                while app.macController.current?.id == targetId {
+                    let decision: ScrollRestorePlanner.Decision
+                    if let scrollView = listGeometry.scrollView {
+                        let geometry = ScrollRestorePlanner.Geometry(
+                            contentHeight: scrollView.contentSize.height,
+                            boundsHeight: scrollView.bounds.height,
+                            insetTop: scrollView.adjustedContentInset.top,
+                            insetBottom: scrollView.adjustedContentInset.bottom
+                        )
+                        stableFrames = (geometry == lastGeometry) ? stableFrames + 1 : 1
+                        lastGeometry = geometry
+                        decision = ScrollRestorePlanner.decision(
+                            targetY: restore, geometry: geometry, stableFrames: stableFrames, attempt: attempt
+                        )
+                    } else {
+                        // 没拿到底层滚动视图（无几何可判）→ 沿用旧行为：直接落地一次，不再重试。
+                        decision = .apply(y: restore)
+                    }
+                    #if DEBUG
+                    ScrollRestoreDebugLog.log("RESTORE-STEP profile=\(targetId.uuidString) attempt=\(attempt) stable=\(stableFrames) decision=\(decision) target=\(restore) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+                    #endif
+                    switch decision {
+                    case .apply(let y):
+                        var instant = Transaction()
+                        instant.disablesAnimations = true
+                        withTransaction(instant) { scrollPosition.scrollTo(y: y) }
+                        return
+                    case .giveUp:
+                        #if DEBUG
+                        ScrollRestoreDebugLog.log("RESTORE-GIVEUP profile=\(targetId.uuidString) target=\(restore)")
+                        #endif
+                        return
+                    case .retry:
+                        attempt += 1
+                        try? await Task.sleep(nanoseconds: 16_000_000)
+                    }
+                }
+            }
+        }
+        // 改名弹窗（AC-23，稿 #rename）：系统 alert + TextField；空 / 超 30 字不能保存（DEF-016：提示进正文、「保存」禁用），
+        // 有别名时多一个「恢复为电脑名」。与设置详情页那个弹窗同一套校验与文案。
+        .alert(
+            L10n.t("给这台 Mac 起个名字"),
+            isPresented: Binding(
+                get: { renameTarget != nil },
+                set: { if !$0 { renameTarget = nil } }
+            ),
+            presenting: renameTarget
+        ) { profile in
+            TextField(L10n.t("名字"), text: $renameDraft)
+                .accessibilityIdentifier("rename-field")
+            Button(L10n.t("取消"), role: .cancel) {}
+                .accessibilityIdentifier("rename-cancel")
+            if profile.alias != nil {
+                Button(L10n.t("恢复为电脑名")) { restoreComputerName(profile) }
+                    .accessibilityIdentifier("rename-restore")
+            }
+            Button(L10n.t("保存")) { saveRename(profile) }
+                .disabled(!MacSwitcherPresentation.renameSaveEnabled(renameDraft))
+                .accessibilityIdentifier("rename-save")
+        } message: { _ in
+            MacSwitcherPresentation.renameAlertMessage()
+        }
+        // 解绑确认（AC-19，稿 #unpair #unpair-offline-confirm #unpair-repair-confirm）：选型读
+        // `controller.unpairConfirmationKind(for:)`，确认调 `controller.unpair(id:)`（分流 / 清分区 / 提示都在里面）。
+        .alert(
+            L10n.f("解绑「%@」？", unpairTarget.map(app.macController.displayName(for:)) ?? ""),
+            isPresented: Binding(
+                get: { unpairTarget != nil },
+                set: { if !$0 { unpairTarget = nil } }
+            ),
+            presenting: unpairTarget
+        ) { profile in
+            Button(L10n.t("取消"), role: .cancel) {}
+                .accessibilityIdentifier("unpair-cancel")
+            Button(L10n.t("解绑"), role: .destructive) {
+                unpairTarget = nil
+                Task { await app.macController.unpair(id: profile.id) }
+            }
+            .accessibilityIdentifier("unpair-confirm")
+        } message: { profile in
+            Text(unpairConfirmationMessage(profile))
+        }
+        // 提示条（稿 #add-success #unpair-done #unpair-current）：controller 的「已添加 / 已解绑」+ 改名的本地提示；
+        // 点一下消失，controller 侧约 3 秒自动清。
+        .overlay(alignment: .top) {
+            if let text = app.macController.toast?.text ?? localToast {
+                MacToastCapsule(text: text)
+                    .padding(.top, 40)
+                    .onTapGesture { dismissLocalToast(); app.macController.toast = nil }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: app.macController.toast?.text)
+        .animation(.easeInOut(duration: 0.2), value: localToast)
     }
 
     /// 数据/通知观察 + 滚动/点击/指标条。
@@ -276,44 +432,65 @@ struct WorkspaceListView: View {
                 // R1 design m1-header: name + version stack into a
                 // 30pt lockup matching the logo height exactly — 16pt name
                 // tucked to the top edge, 11pt mono version to the bottom.
-                ZStack(alignment: .leading) {
-                    Text("DSH·m")
-                        .font(Theme.Typography.workspaceName)
-                        .foregroundStyle(Theme.Palette.textPrimary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    Text(appVersionText)
-                        .font(Theme.Typography.monoSmallMedium)
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .accessibilityIdentifier("app-version")
-                }
-                .frame(height: 30)
+                // 多 Mac（AC-05 / AC-07 / AC-22，稿 #list #menu #single #single-menu #name-pending）：
+                // 「DSH·m」换成当前 Mac 的名字 + 下拉箭头（`controller.displayName(for: current)`，拿不到电脑名
+                // 显示「Mac」），整体是一个 SwiftUI `Menu`（DD-07）：每台一行、当前打勾、其余带状态点，
+                // 底部「添加 Mac…」「管理 Mac…」。只有一台时同样式。
+                macSwitcherMenu
+                    .frame(height: 30)
                 Spacer()
                 // IP/host detail removed by requirement — the pill
                 // shows only the dot + phase label (在线 etc.).
-                ConnectionStatusPill(phase: app.link.phase)
+                // 多 Mac：文案改读 `controller.statusWord(for: current)`（与横幅 / 设置同一套；DD-17 后没有「重连中·N」，
+                // 「连接中」只覆盖首轮与用户主动重连的轮；「需要重新配对」来自档案结果而不只是连接相位，稿 #repair）。
+                if let current = app.macController.current {
+                    MacStatusPill(
+                        word: app.macController.statusWord(for: current),
+                        dot: MacSwitcherPresentation.dot(
+                            isCurrent: true,
+                            phase: app.link.phase,
+                            probeOnline: false,
+                            lastOutcome: current.lastOutcome,
+                            isConnectingRound: app.macController.currentConnectingRound
+                        )
+                    )
+                } else {
+                    ConnectionStatusPill(phase: app.link.phase)
+                }
+                // 「···」五项（AC-36 / DEC-15，稿 #actions）：设置 / 重新连接 / 断开连接 ｜ 给这台 Mac 改名… / 解绑这台 Mac…
+                // （红色）；原「清除配对并重新配对」已删，解绑走确认弹窗。
                 Menu {
                     Button {
                         showSettings = true
                     } label: {
                         Label("设置", systemImage: "gearshape")
                     }
+                    .accessibilityIdentifier("workspace-menu-settings")
                     Button {
                         app.link.reconnectNow()
                     } label: {
                         Label("重新连接", systemImage: "arrow.clockwise")
                     }
-                    Button(role: .destructive) {
+                    .accessibilityIdentifier("workspace-menu-reconnect")
+                    Button {
                         app.link.disconnect(clearCredentials: false)
                     } label: {
                         Label("断开连接", systemImage: "wifi.slash")
                     }
-                    Button(role: .destructive) {
-                        app.startOverPairing()
+                    .accessibilityIdentifier("workspace-menu-disconnect")
+                    Divider()
+                    Button {
+                        if let current = app.macController.current { presentRename(for: current) }
                     } label: {
-                        Label("清除配对并重新配对", systemImage: "trash")
+                        Label("给这台 Mac 改名…", systemImage: "pencil")
                     }
+                    .accessibilityIdentifier("workspace-menu-rename")
+                    Button(role: .destructive) {
+                        unpairTarget = app.macController.current
+                    } label: {
+                        Label("解绑这台 Mac…", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("workspace-menu-unpair")
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .semibold))
@@ -330,6 +507,109 @@ struct WorkspaceListView: View {
                 .accessibilityIdentifier("workspace-title")
         }
         .padding(.bottom, Theme.Spacing.m)
+    }
+
+    /// 头部切换菜单（稿 #menu / #single-menu）：读 `controller.profiles`（顺序 = 添加先后）、`controller.current`、
+    /// `controller.probeOnline` 与 `link.phase`（状态点）。打开时调 `controller.menuDidOpen()` 探测一轮非当前档案。
+    private var macSwitcherMenu: some View {
+        let controller = app.macController
+        let current = controller.current
+        let name = current.map(controller.displayName(for:)) ?? "Mac"
+        // DEF-015：系统菜单项标题由 UIKit 渲染、会自行换行，按标签宽度预先把名字截成一行「…」。
+        let titleMaxWidth = MacSwitcherPresentation.menuTitleMaxWidth(labelWidth: macMenuLabelWidth)
+        return Menu {
+            ForEach(controller.profiles) { profile in
+                if profile.id == current?.id {
+                    Button {
+                        controller.menuDidOpen()
+                    } label: {
+                        Label {
+                            Text(MacSwitcherPresentation.menuTitle(controller.displayName(for: profile), maxWidth: titleMaxWidth))
+                        } icon: {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                    .accessibilityIdentifier("mac-menu-row-\(profile.id.uuidString)")
+                } else {
+                    Button {
+                        controller.switchTo(id: profile.id)
+                    } label: {
+                        macMenuLabel(for: profile, titleMaxWidth: titleMaxWidth)
+                    }
+                    .accessibilityIdentifier("mac-menu-row-\(profile.id.uuidString)")
+                }
+            }
+            Divider()
+            Button {
+                controller.addMac()
+            } label: {
+                Label("添加 Mac…", systemImage: "plus")
+            }
+            .accessibilityIdentifier("mac-add")
+            Button {
+                showSettings = true
+            } label: {
+                Label("管理 Mac…", systemImage: "gearshape")
+            }
+            .accessibilityIdentifier("mac-manage")
+        } label: {
+            // 名字 + 下拉箭头在上、版本号在下（30pt 锁定高度，沿用现状头部结构）。
+            ZStack(alignment: .leading) {
+                HStack(spacing: Theme.Spacing.xxs) {
+                    Text(name)
+                        .font(Theme.Typography.workspaceName)
+                        .foregroundStyle(Theme.Palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .accessibilityIdentifier("mac-switcher")
+                Text(appVersionText)
+                    .font(Theme.Typography.monoSmallMedium)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .accessibilityIdentifier("app-version")
+            }
+        }
+        .menuIndicator(.hidden)
+        .simultaneousGesture(TapGesture().onEnded {
+            #if DEBUG
+            ScrollRestoreDebugLog.log("MENU-TAP header cachedOffset=\(listGeometry.scrollOffset) live=\(String(describing: listGeometry.scrollView?.contentOffset.y)) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+            #endif
+            controller.menuDidOpen()
+        })
+        // DEF-015：读标签实测宽度，推算菜单项标题可用宽度（机型自适应）。
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - macMenuLabelWidth) > 0.5 { macMenuLabelWidth = width }
+        }
+    }
+
+    /// 菜单里非当前这台的一行：名字 + 二值状态点（DEC-14）。模拟器实证上下文菜单会丢弃自定义圆点（BASIS-40 不成立），
+    /// 走形状兜底：SF Symbol 实心圆 = 在线、空心圆 = 离线（`MacSwitcherPresentation.menuDotSymbol`）。
+    private func macMenuLabel(for profile: MacProfile, titleMaxWidth: CGFloat) -> some View {
+        let controller = app.macController
+        let dot = MacSwitcherPresentation.dot(
+            isCurrent: false,
+            phase: app.link.phase,
+            probeOnline: controller.probeOnline.contains(profile.id),
+            lastOutcome: profile.lastOutcome
+        )
+        return Label {
+            // DEF-015：超长电脑名 / 别名预先截成一行「…」（DEC-14）——系统菜单项标题不受 SwiftUI lineLimit 控制。
+            Text(MacSwitcherPresentation.menuTitle(controller.displayName(for: profile), maxWidth: titleMaxWidth))
+                .foregroundStyle(dot == .online ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+        } icon: {
+            if MacSwitcherPresentation.menuDotUsesSymbol {
+                Image(systemName: MacSwitcherPresentation.menuDotSymbol(dot))
+            } else {
+                MacStatusDot(dot: dot, size: 9)
+            }
+        }
     }
 
     /// R2 (design 2.2): "+" creates a session in this workspace and pushes the
@@ -1355,10 +1635,15 @@ struct WorkspaceListView: View {
         if let detail = app.link.statusDetail.isEmpty ? nil : app.link.statusDetail, !app.link.phase.isConnected {
             return detail
         }
+        // 多 Mac（AMEND A-1 ③，稿 #nocache）：没有缓存、还在加载时不显示计数（留空），加载完再出数字。
+        if viewModel.isLoading, !viewModel.loadedFromCache { return "" }
         // 1:1 with the desktop sidebar: registered workspaces (even empty ones) and
         // their visible sessions only — no ungrouped bucket on the phone.
+        // 稿 #empty：已连上但没有会话时写「0 个工作区 · 0 个会话」（空态正文在 content 里）。
         let summary = viewModel.groups.isEmpty
-            ? L10n.t("暂无会话")
+            ? (app.link.phase.isConnected
+               ? L10n.f("%lld 个工作区 · %lld 个会话", 0, 0)
+               : L10n.t("暂无会话"))
             : L10n.f("%lld 个工作区 · %lld 个会话", viewModel.groups.count, viewModel.sessionCount)
         // M2b-2: the first paint came from disk; say so while the network refresh
         // runs (or when the snapshot is past the 24h display TTL).
@@ -1428,15 +1713,27 @@ struct WorkspaceListView: View {
                             Task { await viewModel.refresh() }
                         }
                     }
-                    EmptyStateView(
-                        icon: "square.stack.3d.up.slash",
-                        title: "还没有会话",
-                        message: "在 Mac 上的 DSH 创建一个会话后，这里会出现会话列表。"
-                    )
-                    .accessibilityIdentifier("workspace-empty")
+                    // 多 Mac 空态（AC-35 / DEC-23，稿 #empty）：当前档案已连上且没有会话 → 这台 Mac 的说法；
+                    // 没连上（拿不到真值）沿用旧文案。头部 / 菜单 / 「···」照常。
+                    if app.link.phase.isConnected {
+                        EmptyStateView(
+                            icon: "folder",
+                            title: "这台 Mac 上还没有会话",
+                            message: "在 Mac 上打开 DSH 发起第一个会话，回到这里下拉即可看到。"
+                        )
+                        .accessibilityIdentifier("empty-state")
+                    } else {
+                        EmptyStateView(
+                            icon: "square.stack.3d.up.slash",
+                            title: "还没有会话",
+                            message: "在 Mac 上的 DSH 创建一个会话后，这里会出现会话列表。"
+                        )
+                        .accessibilityIdentifier("empty-state")
+                    }
                 }
                 .padding(.horizontal, Theme.Spacing.pageInset)
                 .padding(.top, Theme.Spacing.xl)
+                .accessibilityIdentifier("workspace-empty")
             }
         } else {
             sessionList
@@ -1508,6 +1805,9 @@ struct WorkspaceListView: View {
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y
         } action: { oldValue, newValue in
+            #if DEBUG
+            ScrollRestoreDebugLog.log("GEOM old=\(oldValue) new=\(newValue) \(SessionListGeometry.dbgGeom(listGeometry.scrollView))")
+            #endif
             listGeometry.scrollOffset = newValue
             // 真实纵向滚动（>4pt）才收起已展开的左滑；横向拖拽不改 contentOffset，
             // 所以不会再把用户刚滑出的按钮抢走（真机缺陷）。
@@ -2895,41 +3195,207 @@ struct WorkspaceListView: View {
         return 0
     }
 
-    /// One-line connection state; the specific failure reason wins.
-    private var connectionBannerText: String {
-        if !app.link.statusDetail.isEmpty, !app.link.phase.isConnected {
-            return app.link.statusDetail
-        }
-        return app.link.phase.isBusy ? L10n.t("正在连接 Mac…") : L10n.t("连接已断开")
+    // MARK: - 多 Mac：底部连接横幅（AC-09 / AC-10 / DEC-16；稿 #connecting #offline #offline-stale #offline-single #repair）
+
+    /// 读 `controller.profiles.count` / `controller.current?.lastOutcome` / `controller.currentConnectingRound` / `link.phase`，
+    /// 纯逻辑在 `MacSwitcherPresentation.banner`（单测在那边）；连上 → nil。
+    private var connectionBanner: MacSwitcherPresentation.Banner? {
+        let controller = app.macController
+        return MacSwitcherPresentation.banner(
+            profileCount: controller.profiles.count,
+            phase: app.link.phase,
+            outcome: controller.current?.lastOutcome ?? .never,
+            isConnectingRound: controller.currentConnectingRound
+        )
     }
 
-    private var connectionBanner: some View {
+    /// 横幅：状态点 + 文案 + 按钮组（「切换 Mac」在「重连」前，稿 #offline）。连接中只有转圈。
+    private func connectionBannerView(_ banner: MacSwitcherPresentation.Banner) -> some View {
         HStack(spacing: Theme.Spacing.xs) {
-            StatusDot(color: app.link.phase.isBusy ? Theme.Palette.warning : Theme.Palette.danger, size: 6, pulsing: app.link.phase.isBusy)
-            // Cross-network requirement (handoff §2.3): never only 「重连中」. The
-            // last failed round's classified one-line reason (desktop plugin not
-            // ready / network unreachable / gateway rejected) wins over the generic
-            // busy label.
-            Text(connectionBannerText)
+            StatusDot(
+                color: banner.kind == .connecting ? Theme.Palette.warning : Theme.Palette.danger,
+                size: 6,
+                pulsing: banner.showsSpinner
+            )
+            // DD-17：文案按稿——「连接中」类轮「正在连接 Mac…」、断开「连接已断开」、被撤销「设备已被撤销，请重新配对」；
+            // 按钮即出路（重连 / 切换 Mac / 重新配对），不再把失败原因塞进横幅（原因仍在头部副标题）。
+            Text(banner.text)
                 .font(Theme.Typography.caption)
                 .foregroundStyle(Theme.Palette.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .accessibilityIdentifier("workspace-connection-reason")
             Spacer()
-            if app.link.phase.isBusy {
+            if banner.showsSpinner {
                 ProgressView().tint(Theme.Palette.accent).scaleEffect(0.7)
             } else {
-                Button("重连") { app.link.reconnectNow() }
-                    .font(Theme.Typography.captionMedium)
-                    .foregroundStyle(Theme.Palette.accent)
-                    .accessibilityIdentifier("workspace-reconnect")
+                ForEach(MacSwitcherPresentation.bannerButtons(banner), id: \.id) { button in
+                    bannerButton(button)
+                }
             }
         }
         .padding(Theme.Spacing.s)
         .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).strokeBorder(Theme.Palette.border, lineWidth: 1))
     }
+
+    /// 横幅上的一个按钮：「切换 Mac」本身是一个 Menu（AC-09 点它展开切换菜单，列其它几台），
+    /// 「重连」→ `link.reconnectNow()`，「重新配对」→ `controller.addMac()`（配对 sheet）。
+    @ViewBuilder
+    private func bannerButton(_ button: (title: String, id: String, action: MacSwitcherPresentation.BannerAction)) -> some View {
+        switch button.action {
+        case .switchMac:
+            Menu {
+                ForEach(otherProfiles) { profile in
+                    Button {
+                        app.macController.switchTo(id: profile.id)
+                    } label: {
+                        // 与头部菜单同一套形状兜底（BASIS-40）：实心 = 在线、空心 = 离线；名字预先截成一行（DEF-015，同一可用宽度）。
+                        Label {
+                            Text(MacSwitcherPresentation.menuTitle(
+                                app.macController.displayName(for: profile),
+                                maxWidth: MacSwitcherPresentation.menuTitleMaxWidth(labelWidth: macMenuLabelWidth)
+                            ))
+                        } icon: {
+                            Image(systemName: MacSwitcherPresentation.menuDotSymbol(
+                                MacSwitcherPresentation.dot(
+                                    isCurrent: false,
+                                    phase: app.link.phase,
+                                    probeOnline: app.macController.probeOnline.contains(profile.id),
+                                    lastOutcome: profile.lastOutcome
+                                )
+                            ))
+                        }
+                    }
+                    .accessibilityIdentifier("banner-switch-mac-row-\(profile.id.uuidString)")
+                }
+            } label: {
+                Text(button.title)
+                    .font(Theme.Typography.captionMedium)
+                    .foregroundStyle(Theme.Palette.accent)
+            }
+            .accessibilityIdentifier(button.id)
+        case .reconnect:
+            // 沿用既有 id `workspace-reconnect`（既有 E2E 用例按它找「重连」）。
+            Button(button.title) { app.link.reconnectNow() }
+                .font(Theme.Typography.captionMedium)
+                .foregroundStyle(Theme.Palette.accent)
+                .accessibilityIdentifier("workspace-reconnect")
+        case .repair:
+            Button(button.title) { app.macController.addMac() }
+                .font(Theme.Typography.captionMedium)
+                .foregroundStyle(Theme.Palette.accent)
+                .accessibilityIdentifier(button.id)
+        }
+    }
+
+    /// 除当前这台之外的档案（store 顺序 = 添加先后），给头部菜单 / 横幅「切换 Mac」用。
+    private var otherProfiles: [MacProfile] {
+        let currentId = app.macController.current?.id
+        return app.macController.profiles.filter { $0.id != currentId }
+    }
+
+    // MARK: - 多 Mac：改名 / 解绑弹窗与提示（AC-19 / AC-23；稿 #rename #rename-alias #unpair-*）
+
+    /// 「···」→「给这台 Mac 改名…」或设置 → Mac → 名称：预填 `alias ?? computerName ?? ""`。
+    private func presentRename(for profile: MacProfile) {
+        renameDraft = profile.alias ?? profile.computerName ?? ""
+        renameTarget = profile
+    }
+
+    /// 保存：trim 后非空且 ≤30 字才生效（`controller.rename` 同样校验，返回 false 时重新弹回）；
+    /// 与电脑名相同 = 恢复为电脑名。生效后头部 / 菜单 / 设置读同一份 store，立即刷新。
+    private func saveRename(_ profile: MacProfile) {
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backToComputerName = profile.computerName != nil && trimmed == profile.computerName
+        guard app.macController.rename(id: profile.id, alias: backToComputerName ? nil : trimmed) else {
+            // 空 / 超长：DEF-016 下「保存」已禁用并提示；这里仍兜底——万一被触发，不写入，把弹窗再弹回去让用户改。
+            renameDraft = trimmed
+            renameTarget = profile
+            return
+        }
+        renameTarget = nil
+        showLocalToast(backToComputerName ? L10n.t("已恢复为电脑名") : L10n.f("已改名为「%@」", trimmed))
+    }
+
+    /// 「恢复为电脑名」：别名清空（`controller.rename(alias: nil)`），显示回落到 `computerName`。
+    private func restoreComputerName(_ profile: MacProfile) {
+        _ = app.macController.rename(id: profile.id, alias: nil)
+        renameTarget = nil
+        showLocalToast(L10n.t("已恢复为电脑名"))
+    }
+
+    /// 解绑确认文案按 `controller.unpairConfirmationKind(for:)` 三选一，与设置详情脚注共用 `MacSwitcherPresentation` 那一份。
+    private func unpairConfirmationMessage(_ profile: MacProfile) -> String {
+        MacSwitcherPresentation.unpairConfirmationMessage(app.macController.unpairConfirmationKind(for: profile))
+    }
+
+    /// 改名提示由视图自己计时约 3 秒（controller.toast 只管添加 / 解绑两种）。
+    private func showLocalToast(_ text: String) {
+        localToast = text
+        localToastTask?.cancel()
+        localToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(app.macController.toastDuration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            if localToast == text { localToast = nil }
+        }
+    }
+
+    private func dismissLocalToast() {
+        localToastTask?.cancel()
+        localToast = nil
+    }
+
+    #if DEBUG
+    /// IMP-7 截图自测：按 `-DSHM_DEBUG_SCENE` 把列表出现后的第一屏预置成设计稿的某个场景（设置 / 详情 / 弹窗 / 提示条）。
+    /// 菜单类场景（`#menu` `#actions`）SwiftUI `Menu` 无法程序化打开，由 XCUITest 点出来。
+    @MainActor
+    private func stageDebugScene(_ scene: DebugProfileSeed.Scene) {
+        let controller = app.macController
+        func profile(matching outcome: MacProfileOutcome?) -> MacProfile? {
+            controller.profiles.first { profile in
+                profile.id != controller.current?.id && (outcome == nil || profile.lastOutcome == outcome!)
+            }
+        }
+        switch scene {
+        case .settings:
+            showSettings = true
+        case .settingsSingle, .macDetail, .macDetailOther, .macDetailRepair, .renameAlias:
+            showSettings = true
+            let target: MacProfile?
+            switch scene {
+            case .macDetail, .renameAlias: target = controller.current
+            case .macDetailOther: target = profile(matching: .disconnected) ?? profile(matching: nil)
+            case .macDetailRepair: target = profile(matching: .needsRepair)
+            default: target = nil
+            }
+            settingsDebugRoute = target.map { MacDetailRoute(id: $0.id) }
+        case .rename:
+            if let current = controller.current { presentRename(for: current) }
+        case .unpair:
+            unpairTarget = controller.current
+        case .unpairOfflineConfirm:
+            unpairTarget = profile(matching: .disconnected) ?? profile(matching: nil)
+        case .unpairRepairConfirm:
+            unpairTarget = profile(matching: .needsRepair) ?? profile(matching: nil)
+        case .addSuccess:
+            controller.toast = MacToast(kind: .added, text: MacProfileTexts.added("iMac"))
+        case .unpairDone, .unpairCurrent:
+            controller.toast = MacToast(kind: .unpaired, text: MacProfileTexts.unpaired("Mac mini"))
+        case .add:
+            controller.addMac()
+        case .detail:
+            app.openSession("debug-\(controller.current?.credentials.hostId ?? "work")-s-0")
+        case .nocache, .switchConnecting:
+            // 等假通道连上（stageLinkPhase 异步 adopt）再切到另一台：走真实的「已连上时切换」路径。
+            let target = profile(matching: nil)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                if let target { controller.switchTo(id: target.id) }
+            }
+        }
+    }
+    #endif
 }
 
 /// 列表几何收集（DD-16/DD-17），全部是**列表内容坐标**（`listCoordinateSpace`）。
@@ -2985,6 +3451,14 @@ final class SessionListGeometry {
     var ghostStartScale: CGFloat?
     /// 探针真值：归位卡当帧缩放（无归位卡或无动画时恒为 1）。
     var restoredScale: CGFloat = 1
+
+    #if DEBUG
+    /// DEF-023 定位探针：底层滚动视图的内嵌 / 内容 / 视口几何（与 `contentOffset` 对照坐标系）。
+    static func dbgGeom(_ scrollView: UIScrollView?) -> String {
+        guard let scrollView else { return "scrollView=nil" }
+        return "insetTop=\(scrollView.adjustedContentInset.top) insetBottom=\(scrollView.adjustedContentInset.bottom) contentH=\(scrollView.contentSize.height) boundsH=\(scrollView.bounds.height) contentOffsetY=\(scrollView.contentOffset.y)"
+    }
+    #endif
 }
 
 /// 会话卡片（v5 02）：标题 / 最近提问时间 / 运行点 + 状态 / 审批徽标。

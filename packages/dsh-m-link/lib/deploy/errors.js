@@ -62,6 +62,11 @@ export const CODES = Object.freeze({
   hostLowDisk: 'host/low-disk',
   hostMissingTools: 'host/missing-tools',
   relayHostMismatch: 'relay/host-mismatch',
+  // 「更新对外地址」（AC-31）：快照失败=服务器未被改动；update-failed=已按快照恢复；
+  // restore-failed=恢复本身失败，服务器可能停在混合态，快照目录保留供人工恢复。
+  relayAddressSnapshotFailed: 'relay/address-snapshot-failed',
+  relayAddressUpdateFailed: 'relay/address-update-failed',
+  relayAddressRestoreFailed: 'relay/address-restore-failed',
   relayInstallFailed: 'relay/install-failed',
   relayHealthFailed: 'relay/health-failed',
   relayChecksumMismatch: 'relay/checksum-mismatch',

@@ -33,6 +33,11 @@ struct PushNotificationPayload: Equatable {
  /// Number of questions bundled in a `question` notification (body copy only:
  /// the app deep-links to the session and the existing card collects answers).
     var questionCount: Int?
+ /// 多 Mac（DD-09 / AC-13）：来源 Mac 的 `hostId`（插件在 APNs payload 根部下发，alert 与 silent 都带）。
+ /// 旧插件不带 → nil → 点开通知沿用「在当前连接里打开」。
+    var hostId: String?
+ /// 来源 Mac 的电脑名（随 `hostId` 一起下发；仅供诊断 / 预留展示）。
+    var hostName: String?
 
     init(userInfo: [AnyHashable: Any]) {
         let rawType = pushPayloadValue("type", in: userInfo) as? String ?? ""
@@ -41,6 +46,10 @@ struct PushNotificationPayload: Equatable {
         toolName = pushPayloadValue("toolName", in: userInfo) as? String
         eventId = pushPayloadValue("eventId", in: userInfo) as? String
         questionCount = pushPayloadInt(pushPayloadValue("questionCount", in: userInfo))
+        let rawHostId = pushPayloadValue("hostId", in: userInfo) as? String
+        hostId = (rawHostId?.isEmpty == false) ? rawHostId : nil
+        let rawHostName = pushPayloadValue("hostName", in: userInfo) as? String
+        hostName = (rawHostName?.isEmpty == false) ? rawHostName : nil
  // `category` is a system key inside `aps` (never a custom root key), but
  // simctl fixtures occasionally keep it at the root; accept both.
         let aps = userInfo["aps"] as? [AnyHashable: Any]

@@ -269,7 +269,10 @@ final class WorkspaceViewModel: ObservableObject {
  /// instead of waiting for `.connected` (P0-4), and dedupes repeated phase changes.
     private var lastEarlySnapshotAt: Date?
     private let defaults: UserDefaults
-    private let cacheStore: SessionListCacheStore
+    /// 按档案绑定的分区缓存 store（DD-05：`Caches/DSHmCache/<id>/`）；切换档案时整体重建（`profileDidChange`）。
+    private var cacheStore: SessionListCacheStore
+    /// 当前绑定档案（UserDefaults 分区前缀用它；nil = 没有档案，沿用旧键以免丢数据，DD-05 / BASIS-07）。
+    private(set) var profileScope: UUID?
  /// Raw wire JSON of the last successful `session/list` and `workspace/follow`
  /// baseline; cached so a cold launch can replay the same decoding path.
     private var lastSessionListJSON: JSONValue?
@@ -367,15 +370,27 @@ final class WorkspaceViewModel: ObservableObject {
     static let collapsedPathsKey = "workspaceList.collapsedPaths"
     static let phoneCreatedBlanksKey = "workspaceList.phoneCreatedBlanks"
 
+    /// UserDefaults 分区键（DD-05 / BASIS-07）：有档案 → `<档案 uuid>.<旧键>`（与 `MacProfileStore.purgeUserData`
+    /// 清理用的前缀一致，解绑即清）；没有档案 → 沿用旧键，升级前存的数据不丢。
+    nonisolated static func scopedDefaultsKey(_ base: String, profileId: UUID?) -> String {
+        guard let profileId else { return base }
+        return profileId.uuidString + "." + base
+    }
+    /// 折叠 / 空白卡当前实际读写的键（按 `profileScope` 分区）。
+    var collapsedPathsDefaultsKey: String { Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: profileScope) }
+    var phoneCreatedBlanksDefaultsKey: String { Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: profileScope) }
+
     init(
         defaults: UserDefaults = .standard,
-        cacheStore: SessionListCacheStore = SessionListCacheStore()
+        cacheStore: SessionListCacheStore = SessionListCacheStore(),
+        profileId: UUID? = nil
     ) {
         self.defaults = defaults
         self.cacheStore = cacheStore
+        self.profileScope = profileId
         self.prewarmLimit = Self.prewarmLimitFromEnvironment()
-        collapsedPaths = Set(defaults.stringArray(forKey: Self.collapsedPathsKey) ?? [])
-        phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.phoneCreatedBlanksKey) ?? [])
+        collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: profileId)) ?? [])
+        phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: profileId)) ?? [])
  // DEBUG-only E2E seam (same family as DSHM_E2E_RESET_CACHE): repeated
  // create-flow rounds leave drafted blank cards behind (product-correct
  // persistence across launches); rounds opt into a clean slate here.
@@ -390,6 +405,87 @@ final class WorkspaceViewModel: ObservableObject {
         }
         #endif
         restoreCachedList()
+    }
+
+    // MARK: - 多 Mac：切换档案（DD-04 / DD-05；AC-03 / AC-06 / DEC-23）
+
+    /// 每台 Mac 的滚动位置（内存，不持久化——DEC-23 只要求切回不丢）。键 = 档案 id，值 = 列表 contentOffset.y。
+    private var scrollOffsetsByProfile: [UUID: CGFloat] = [:]
+    /// 切换前由 `controller.onSaveScrollPosition` 调：按当前档案 id 记住列表的滚动位置。
+    func rememberScrollOffset(_ offset: CGFloat, for profileId: UUID?) {
+        guard let profileId else { return }
+        scrollOffsetsByProfile[profileId] = max(0, offset)
+    }
+    /// 切回某台时取它自己的滚动位置；从没记过 → nil（停顶部）。
+    func rememberedScrollOffset(for profileId: UUID?) -> CGFloat? {
+        guard let profileId else { return nil }
+        return scrollOffsetsByProfile[profileId]
+    }
+
+    /// 当前档案变了（视图在读到 `controller.current` 变化时调；首次出现也调一次把分区对齐）。
+    /// 列表状态全部按新档案重来：分区缓存 store 重建 → 内存里的列表 / 跟随态清空 → 折叠 / 空白卡从
+    /// 新档案的 UserDefaults 分区读回 → 从新档案的分区缓存恢复首帧（有缓存先显示缓存，DD-04）。
+    /// 在线列表由随后到达的连接代次变化（`handleGenerationChange`）拉取；没连上就停在缓存 / 空态。
+    func profileDidChange(to profile: MacProfile?) {
+        let newScope = profile?.id
+        guard newScope != profileScope else { return }
+        // 冷启动：init 的默认 store 已按「当前档案」分区（`CacheIO.defaultDirectory`），缓存也已恢复过，
+        // 不整体重置，只把折叠 / 空白卡换成这台的分区键重读。
+        let storeAlreadyBound = profileScope == nil && newScope != nil && newScope == CacheIO.currentProfileId()
+        profileScope = newScope
+        if storeAlreadyBound {
+            collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: newScope)) ?? [])
+            phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: newScope)) ?? [])
+            return
+        }
+        loadTask?.cancel()
+        workspaceStream?.cancel()
+        workspaceStream = nil
+        sessionListRequestID += 1
+        deferredRawRestoreTask?.cancel()
+        deferredRawFallbackTask?.cancel()
+        needsDeferredRawRestore = false
+        cacheBannerDelayTask?.cancel()
+        showCacheRefreshBanner = false
+        groups = []
+        pinnedSessions = []
+        allSessions = []
+        sessionsById = [:]
+        snapshotRunningById = [:]
+        followState = WorkspaceFollowState()
+        sessionsLoaded = false
+        loadedFromCache = false
+        cacheIsStale = false
+        isRefreshing = false
+        errorText = nil
+        lastLoadedAt = nil
+        lastNetworkListAppliedAt = nil
+        sessionCount = 0
+        swipedSessionId = nil
+        groupsVersion += 1
+        sessionsSnapshotVersion += 1
+        isLoading = true
+        collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: newScope)) ?? [])
+        phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: newScope)) ?? [])
+        phoneCreatedDraftPreviews = [:]
+        blankDraftMissIds = []
+        if let profile {
+            cacheStore = SessionListCacheStore(profile: profile)
+        } else {
+            cacheStore = SessionListCacheStore()
+        }
+        restoreCachedList()
+        publishListState()
+        guard let link else { return }
+        if link.phase.isConnected {
+            openWorkspaceStream()
+            loadSessions()
+        } else {
+            startEarlySnapshotDuringBringup()
+            // 稿 #nocache：正在连接且这台没有缓存 → 内容区「正在加载会话…」；已断开 → 不卡在加载态（AC-35）。
+            // 冷启动不走这里（`start()` 保持「横幅 + 空态」的现状）。
+            isLoading = link.phase.isBusy && !loadedFromCache
+        }
     }
 
  // MARK: - M2b-2 cold-start cache
@@ -825,6 +921,11 @@ final class WorkspaceViewModel: ObservableObject {
  // task-2: start the snapshot request while the mux is still handshaking
  // so t1 = connected + listApplied instead of connected + list RTT.
             startEarlySnapshotDuringBringup()
+ // 多 Mac（稿 #nocache / AC-35）：切换后连接由忙碌转为断开、且这台没有缓存 → 退出「正在加载会话…」，
+ // 不永远停在加载态。只关不开（开由 `profileDidChange` 决定），冷启动的「横幅 + 空态」现状不变。
+            if isLoading, !loadedFromCache, groups.isEmpty, !link.phase.isBusy {
+                isLoading = false
+            }
         }
     }
 
@@ -1078,7 +1179,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func persistPhoneCreatedBlanks() {
-        defaults.set(phoneCreatedBlanks.sorted(), forKey: Self.phoneCreatedBlanksKey)
+        defaults.set(phoneCreatedBlanks.sorted(), forKey: phoneCreatedBlanksDefaultsKey)
     }
 
  /// Register a freshly minted blank (2.3): visible as soon as a draft exists.
@@ -2030,7 +2131,7 @@ final class WorkspaceViewModel: ObservableObject {
         } else {
             collapsedPaths.insert(path)
         }
-        defaults.set(collapsedPaths.sorted(), forKey: Self.collapsedPathsKey)
+        defaults.set(collapsedPaths.sorted(), forKey: collapsedPathsDefaultsKey)
     }
 
     func pendingApprovalCount(sessionId: String, link: LinkService) -> Int {

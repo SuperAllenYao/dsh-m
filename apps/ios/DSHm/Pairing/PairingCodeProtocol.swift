@@ -192,6 +192,8 @@ struct PairingCodeRedemption: Equatable {
     var credentials: PairingCredentials
     var payload: PairingPayload?
     var relay: RelayServerConfig?
+ /// 多 Mac（DD-06）： redeem 响应里的 `server.hostName`（电脑名的第一来源；为空则由调用方退到载荷 `host.name`）。
+    var hostName: String? = nil
 }
 
 /// Pure protocol layer between the HTTP transport and the app: envelope decoding,
@@ -266,7 +268,8 @@ enum PairingCodeProtocol {
                 caCertBase64: payload.tlsCACertBase64 ?? response.tlsCACertBase64
             ),
             payload: payload,
-            relay: RelayConfigStore.controlPlaneConfig(from: payload)
+            relay: RelayConfigStore.controlPlaneConfig(from: payload),
+            hostName: response.hostName
         )
     }
 
@@ -308,7 +311,8 @@ enum PairingCodeProtocol {
                 caCertBase64: payload.tlsCACertBase64 ?? response.tlsCACertBase64
             ),
             payload: payload,
-            relay: RelayConfigStore.controlPlaneConfig(from: payload)
+            relay: RelayConfigStore.controlPlaneConfig(from: payload),
+            hostName: response.hostName
         )
     }
 

@@ -204,6 +204,12 @@ struct PairingPayload: Codable, Equatable {
 }
 
 /// Keychain-backed storage for device credentials.
+///
+/// 多 Mac 后这是**旧的单条条目**（account `device-credentials`）：只在首启迁移时被
+/// `MacProfileStore.loadOrMigrate()` 读一次复制成第 1 个档案；新代码不再写它、永不删它
+///（DD-01 的回滚路径——旧版 App 回滚后仍读它）。`LinkService` 在 IMP-4 把连接层迁到
+/// 档案之前仍经由这里读写，`save` 仍是先删后加（新条目用 update-in-place，见
+/// `MacProfiles.swift`）。
 final class CredentialStore {
     private let service = "com.dshm.app.pairing"
     private let account = "device-credentials"

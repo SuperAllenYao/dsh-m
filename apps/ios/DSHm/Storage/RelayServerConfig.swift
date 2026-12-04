@@ -29,6 +29,20 @@ struct RelayServerConfig: Codable, Equatable {
     static let scheme = "dshm-relay"
     static let supportedVersion = 1
 
+    /// `dshm-relay://` 配置串（DD-16 服务器列表每项保存的形式；`parse` 可还原）。
+    /// 端口只在 origin 显式带端口时写出，与 `parse` 对 443 的默认保持一致。
+    var configString: String {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = host ?? ""
+        if let port { components.port = Int(port) }
+        components.queryItems = [
+            URLQueryItem(name: "pin", value: pin),
+            URLQueryItem(name: "v", value: String(version)),
+        ]
+        return components.url?.absoluteString ?? origin
+    }
+
     static func looksLikeRelayConfig(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.lowercased().hasPrefix(scheme + "://")
@@ -150,24 +164,115 @@ enum RelayConfigError: Error, Equatable {
     }
 }
 
-/// Non-secret persistence for the configured relay server (UserDefaults).
-enum RelayConfigStore {
-    static let key = "relayServerConfig"
+/// 服务器配置列表的一项（DD-16）：结构化配置 + `dshm-relay://` 配置串。
+///
+/// 写：App（配对载荷里的控制面配置、用户手输 / 扫码、首启迁入旧单条）；读：App。
+/// 真值在 UserDefaults 键 `relayServerConfigs`（整个列表一个 JSON）。`config` 是
+/// 原样保存的结构化值（`load()` 返回它，保证与写入时逐字段相等）；`configString` 是
+/// 展示 / 再次导入用的配置串。「哪些 Mac 在用」不落盘，由档案 origin 推导。
+struct RelayServerEntry: Codable, Equatable {
+    var config: RelayServerConfig
+    var configString: String
 
-    static func load(defaults: UserDefaults = .standard) -> RelayServerConfig? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(RelayServerConfig.self, from: data)
+    init(config: RelayServerConfig) {
+        self.config = config
+        self.configString = config.configString
     }
 
+    /// 对外地址的主机名；归并（同主机替换）按它比对。
+    var host: String { config.host ?? config.origin }
+}
+
+/// Non-secret persistence for the configured relay servers (UserDefaults).
+///
+/// 多 Mac（DD-16 / AC-18）：单条 → 列表（键 `relayServerConfigs`）。首启列表尚未
+/// 初始化且旧键 `relayServerConfig` 有值 → 迁入为第 1 项；旧键保留、只读、之后不再写
+///（旧版 App 回滚后仍能读到）。旧的 `load` / `save` / `adoptControlPlane` 保留为
+/// 「第 1 项」的薄封装，既有调用方不必改。
+enum RelayConfigStore {
+    /// 旧版单条配置的键（只读；迁移来源）。
+    static let key = "relayServerConfig"
+    /// 列表的键。**存在即真相**——哪怕是空数组也代表「用户删光了」，不再迁入旧键。
+    static let listKey = "relayServerConfigs"
+
+    // MARK: - 列表（DD-16）
+
+    /// 全部服务器（首启迁入旧键）。写：`saveList`；读：配对面板「远程服务器」选择器。
+    static func loadList(defaults: UserDefaults = .standard) -> [RelayServerEntry] {
+        if let data = defaults.data(forKey: listKey) {
+            return (try? JSONDecoder().decode([RelayServerEntry].self, from: data)) ?? []
+        }
+        // 从未初始化：旧键有值且能解析 → 第 1 项；旧键本身不动。
+        var entries: [RelayServerEntry] = []
+        if let legacy = loadLegacy(defaults: defaults) {
+            entries = [RelayServerEntry(config: legacy)]
+        }
+        saveList(entries, defaults: defaults)
+        return entries
+    }
+
+    /// 整体替换列表。即使为空也会落盘（标记「已初始化」，旧键不再复活）。
+    @discardableResult
+    static func saveList(_ entries: [RelayServerEntry], defaults: UserDefaults = .standard) -> Bool {
+        guard let data = try? JSONEncoder().encode(entries) else { return false }
+        defaults.set(data, forKey: listKey)
+        return true
+    }
+
+    /// 同主机替换、否则追加。写：用户添加 / 修改一台服务器。返回它是否已成为第 1 项。
+    @discardableResult
+    static func upsert(_ config: RelayServerConfig, defaults: UserDefaults = .standard) -> Bool {
+        var entries = loadList(defaults: defaults)
+        let entry = RelayServerEntry(config: config)
+        if let index = entries.firstIndex(where: { $0.host == entry.host }) {
+            entries[index] = entry
+        } else {
+            entries.append(entry)
+        }
+        return saveList(entries, defaults: defaults)
+    }
+
+    /// 按主机删一台。没有这台则无事、返回 true。
+    @discardableResult
+    static func remove(host: String, defaults: UserDefaults = .standard) -> Bool {
+        let entries = loadList(defaults: defaults)
+        let remaining = entries.filter { $0.host != host }
+        guard remaining.count != entries.count else { return true }
+        return saveList(remaining, defaults: defaults)
+    }
+
+    /// 列表里是否已有这台（按主机比对）。
+    static func contains(_ config: RelayServerConfig, defaults: UserDefaults = .standard) -> Bool {
+        let host = config.host ?? config.origin
+        return loadList(defaults: defaults).contains { $0.host == host }
+    }
+
+    // MARK: - 旧单槽薄封装（第 1 项）
+ // TODO(IMP-4/6/7): 迁移到列表后删除
+
+    /// 第 1 项的配置；列表为空为 nil。
+    static func load(defaults: UserDefaults = .standard) -> RelayServerConfig? {
+        loadList(defaults: defaults).first?.config
+    }
+
+    /// 传配置：成为 / 替换第 1 项（其余不动）；传 nil：删掉第 1 项。
     @discardableResult
     static func save(_ config: RelayServerConfig?, defaults: UserDefaults = .standard) -> Bool {
+        var entries = loadList(defaults: defaults)
         guard let config else {
-            defaults.removeObject(forKey: key)
-            return true
+            guard !entries.isEmpty else { return true }
+            entries.removeFirst()
+            return saveList(entries, defaults: defaults)
         }
-        guard let data = try? JSONEncoder().encode(config) else { return false }
-        defaults.set(data, forKey: key)
-        return true
+        let entry = RelayServerEntry(config: config)
+        if entries.isEmpty { entries = [entry] } else { entries[0] = entry }
+        return saveList(entries, defaults: defaults)
+    }
+
+    /// 只读旧键（迁移来源；之后任何路径都不再写它）。
+    private static func loadLegacy(defaults: UserDefaults) -> RelayServerConfig? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(RelayServerConfig.self, from: data)
     }
 
  /// Validates the relay config advertised by a freshly paired Mac's **signed**

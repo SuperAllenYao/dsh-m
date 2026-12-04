@@ -34,7 +34,7 @@ final class PairingCodeFlowModel: ObservableObject {
     @Published private(set) var attemptsLeft: Int?
 
  /// Called on the main actor with the redeemed credentials; the sheet wires
- /// this to `LinkService.adopt(credentials:)` + `AppModel.didPair()`.
+ /// this to `MacProfileController.didPair(credentials:hostName:)`（多 Mac：归并 + 绑定）.
     var onRedemption: ((PairingCodeRedemption) -> Void)?
 
     private let redeemer: PairingCodeRedeeming
@@ -271,7 +271,8 @@ final class PairingCodeFlowModel: ObservableObject {
         }
         if let relay = validatedRelay {
             relayConfig = relay
-            RelayConfigStore.save(relay, defaults: defaults)
+ // 多 Mac（DD-16）：服务器配置是列表——配对学到的那台「同主机替换并设为当前使用（第 1 项）」，其余服务器保留。
+            RelayServerPicker.makeActive(relay, defaults: defaults)
         }
         attemptsLeft = nil
         phase = .idle

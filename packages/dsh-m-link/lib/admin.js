@@ -12,7 +12,7 @@
  * owner-principal check before the handler runs; no token is handled here.
  *
  * Actions: status, pairing, pairing.refresh, devices.list, devices.revoke,
- * devices.revokeAll, certs.info, certs.rotateLeaf, certs.rotateCa,
+ * devices.revokeAll, notices.ack, certs.info, certs.rotateLeaf, certs.rotateCa,
  * audit.tail, apns.info, apns.test.
  */
 

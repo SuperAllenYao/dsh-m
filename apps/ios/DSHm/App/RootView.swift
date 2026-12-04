@@ -8,6 +8,7 @@ struct RootView: View {
         ZStack {
             Theme.Palette.background.ignoresSafeArea()
             if case .pairing = app.route {
+ // 多 Mac（AC-14 / DD-07）：没有档案 → 首次配对整页（#first-run）。
                 PairingView()
             } else {
  // (requirement): native iOS navigation. NavigationStack
@@ -54,6 +55,23 @@ struct RootView: View {
                 e2eFirstScreenMarkers
             }
         }
+ // 多 Mac（AC-14 / DD-07）：已有档案时配对页以 sheet 呈现——可取消、可下拉关，当前连接不动。
+        .sheet(isPresented: pairingSheetPresented) {
+            PairingView()
+                .environmentObject(app)
+        }
+ // 多 Mac（AC-21 / #unpair-offline）：解绑只删了手机这边时弹系统 alert 说明「这台 Mac 仍记得本手机」。
+        .alert(
+            app.macController.pendingAlert?.title ?? "",
+            isPresented: macAlertPresented,
+            presenting: app.macController.pendingAlert
+        ) { _ in
+            Button(app.macController.pendingAlert?.dismissTitle ?? MacProfileTexts.ok) {
+                app.macController.dismissAlert()
+            }
+        } message: { alert in
+            Text(alert.message)
+        }
         .task {
             app.start()
         }
@@ -71,6 +89,32 @@ struct RootView: View {
                 break
             }
         }
+    }
+
+ /// 多 Mac：配对面板的呈现绑定——控制器说「显示」且确实有档案（无档案时是整页）才弹 sheet；
+ /// 来源是设置页时由 `SettingsView` 自己叠放呈现（DEF-014：设置 sheet 在场时根层 sheet 呈现不了），这里不弹；
+ /// 用户下拉 / 点取消时经 `dismissPairingSheet()` 只收面板、不动任何状态（AC-14）。
+    private var pairingSheetPresented: Binding<Bool> {
+        Binding(
+            get: {
+                app.macController.showPairingSheet
+                    && app.macController.pairingSheetOrigin == .root
+                    && !app.macController.profiles.isEmpty
+            },
+            set: { presented in
+                if !presented { app.macController.dismissPairingSheet() }
+            }
+        )
+    }
+
+ /// 多 Mac：AC-21 系统 alert 的呈现绑定（数据在 `macController.pendingAlert`）。
+    private var macAlertPresented: Binding<Bool> {
+        Binding(
+            get: { app.macController.pendingAlert != nil },
+            set: { presented in
+                if !presented { app.macController.dismissAlert() }
+            }
+        )
     }
 
  /// The stack path is a pure function of `route` + `subagentRoute`; pops the

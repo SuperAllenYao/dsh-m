@@ -8,6 +8,11 @@
 // in-memory cache in front so reads/`hasDraft` are immediate and never touch
 // the disk on the UI path.
 //
+// 多 Mac（DD-05）：草稿按档案分区，落在该档案分区里的
+// `Caches/DSHmCache/<档案 id>/Drafts/<sessionId>.json`；`DraftStore(profileId:)`
+// 显式绑定一个档案，`DraftStore.shared` 每次按「当前档案」解析并复用同档案的实例
+//（内存缓存不串档案）。未配对时退回旧的全局 `Caches/DSHmCache/Drafts/`。
+//
 // Lifecycle (design §2.4): written on a 500 ms debounce while typing, on
 // session-view disappear and on scene backgrounding; read at
 // `SessionViewModel` init; deleted as soon as the message is sent (an empty
@@ -25,16 +30,48 @@ struct DraftPayload: Codable, Equatable {
 }
 
 final class DraftStore {
- /// Process-wide store (App + previews + tests may also construct private ones).
-    static let shared: DraftStore = DraftStore()
+    private static let instancesLock = NSLock()
+    private static var instances: [String: DraftStore] = [:]
+    private static let legacyInstanceKey = "__legacy__"
 
-    private let directory: URL
+    /// 进程级入口（旧单槽薄封装）：每次访问按「当前档案」解析，同一档案复用同一个实例
+    ///（它的内存缓存才有效）。写 / 读：`SessionViewModel`、`WorkspaceViewModel`。
+    /// 绑定非当前档案请用 `DraftStore(profileId:)`。
+ // TODO(IMP-4/6/7): 迁移到档案分区后删除
+    static var shared: DraftStore {
+        let profileId = CacheIO.currentProfileId()
+        let key = profileId?.uuidString ?? legacyInstanceKey
+        instancesLock.lock()
+        defer { instancesLock.unlock() }
+        if let existing = instances[key] { return existing }
+        let store = DraftStore(directory: CacheIO.defaultDirectory().appendingPathComponent("Drafts", isDirectory: true))
+        instances[key] = store
+        return store
+    }
+
+    /// 丢掉 `shared` 按档案缓存的实例（内存草稿状态随之丢弃，磁盘不动）。测试隔离用。
+    static func resetSharedInstances() {
+        instancesLock.lock()
+        defer { instancesLock.unlock() }
+        instances.removeAll()
+    }
+
+    /// 草稿落盘目录（`<分区>/Drafts/` 或未配对时的全局 `Caches/DSHmCache/Drafts/`）。
+    let directory: URL
     private let fileManager: FileManager
     private let lock = NSLock()
  /// sessionId -> known draft text. `nil` = not loaded yet (next read loads it),
  /// non-nil (possibly empty) = the authoritative in-memory state.
     private var cache: [String: String?] = [:]
 
+    /// 显式绑定一个档案：草稿落 `Caches/DSHmCache/<档案 id>/Drafts/`。
+    init(profileId: UUID, fileManager: FileManager = .default) {
+        self.fileManager = fileManager
+        self.directory = CacheIO.draftsDirectory(for: profileId, fileManager: fileManager)
+    }
+
+    /// `directory` 为 nil 时按「当前档案」解析（旧单槽薄封装；未配对退回全局 Drafts/），
+    /// 测试传临时目录。
     init(directory: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
         let base = directory ?? CacheIO.defaultDirectory(fileManager: fileManager)

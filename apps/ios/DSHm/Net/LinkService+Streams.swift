@@ -116,24 +116,29 @@ extension LinkService {
         timeout: TimeInterval,
         reopenTimeout: TimeInterval
     ) {
+ // DD-04：流回调带上发起时的连接代次；切换 / 解绑后旧流的迟到帧整份丢弃。
+        let binding = connectionGeneration
         do {
             self.eventsStream = try mux.openStream(
                 endpoint: "$events",
                 args: [:],
                 onItem: { [weak self] value in
-                    self?.handleRemoteEventItem(value, readyGeneration: generation)
+                    self?.handleRemoteEventItem(value, readyGeneration: generation, connectionGeneration: binding)
                 },
                 onEnd: { [weak self] in
-                    self?.failReady(
+                    guard let self, self.isCurrentGeneration(binding) else { return }
+                    self.failReady(
                         LinkError.transport(L10n.t("$events 流被服务端结束")),
                         generation: generation
                     )
                 },
                 onError: { [weak self] error in
-                    self?.failReady(LinkError.remote(error), generation: generation)
+                    guard let self, self.isCurrentGeneration(binding) else { return }
+                    self.failReady(LinkError.remote(error), generation: generation)
                 },
                 onClose: { [weak self] _, _ in
-                    self?.failReady(
+                    guard let self, self.isCurrentGeneration(binding) else { return }
+                    self.failReady(
                         LinkError.transport(L10n.t("$events 流随连接关闭")),
                         generation: generation
                     )
@@ -147,7 +152,7 @@ extension LinkService {
         }
         self.readyTimeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.isCurrentGeneration(binding) else { return }
             self.handleReadyTimeout(mux: mux, generation: generation, reopenTimeout: reopenTimeout)
         }
     }
@@ -211,20 +216,24 @@ extension LinkService {
         clientId = welcome.deviceId
         readyTimeoutTask?.cancel()
         readyTimeoutTask = nil
+ // DD-04：流回调带上发起时的连接代次；切换 / 解绑后旧流的迟到帧不碰新连接的状态。
+        let binding = connectionGeneration
         do {
             eventsStream = try channel.openStream(
                 endpoint: "$events",
                 args: [:],
                 onItem: { [weak self] value in
-                    self?.handleRemoteEventItem(value)
+                    self?.handleRemoteEventItem(value, connectionGeneration: binding)
                 },
                 onEnd: { [weak self] in
  // The connection itself stays up (welcome already made it ready);
  // only the approval/question waterfall is affected.
-                    self?.noteP1EventsStreamLoss(L10n.t("$events 流被服务端结束"))
+                    guard let self, self.isCurrentGeneration(binding) else { return }
+                    self.noteP1EventsStreamLoss(L10n.t("$events 流被服务端结束"))
                 },
                 onError: { [weak self] error in
-                    self?.noteP1EventsStreamLoss(error.message)
+                    guard let self, self.isCurrentGeneration(binding) else { return }
+                    self.noteP1EventsStreamLoss(error.message)
                 }
             )
         } catch {
@@ -248,8 +257,10 @@ extension LinkService {
  /// owns this item (nil on the dsh-m/2 path, where `welcome` is the ready
  /// signal). A stale stream from an abandoned handshake must not resume a
  /// newer continuation.
-    func handleRemoteEventItem(_ value: JSONValue?, readyGeneration: Int? = nil) {
+    func handleRemoteEventItem(_ value: JSONValue?, readyGeneration: Int? = nil, connectionGeneration: Int? = nil) {
         guard let value else { return }
+ // DD-04：旧绑定代次的流回调（切换 / 解绑后迟到的帧）不写任何状态。
+        if let connectionGeneration, !isCurrentGeneration(connectionGeneration) { return }
         let event = ForwardedRemoteEvent.decode(value)
         if case .ready(let ready) = event {
             if let readyGeneration, readyGeneration != readyHandshakeGeneration { return }
@@ -529,6 +540,8 @@ extension LinkService {
  /// "environment":"sandbox"|"production", "name":"<device>"}`.
  /// Caller passes the raw APNs token hex; only the short fingerprint comes
  /// back in the response (the full token is never logged by the app).
+ /// 当前档案的上报（AppModel `push.onToken` / `$phase` 变为在线时调）；其它档案走 `broadcastPushToken`。
+ /// 收到 `auth/revoked` 时先把绑定档案置 `needsRepair`（AC-12 真值）再抛错，由 AppModel 走既有 `clearPairing()`。
     @discardableResult
     func registerPushToken(
         _ rawToken: String,
@@ -540,39 +553,19 @@ extension LinkService {
         }
         let hexToken = rawToken.replacingOccurrences(of: " ", with: "").lowercased()
         guard let credentials, let origin = credentials.originURL else { throw LinkError.notPaired }
-        var fields: [String: JSONValue] = [
-            "deviceToken": .string(hexToken),
-            "environment": .string(environment),
-        ]
-        if let name, !name.isEmpty {
-            fields["name"] = .string(String(name.prefix(64)))
-        }
-        let body = JSONValue.object(fields)
-
-        func attempt(_ apiToken: String) async throws -> (Int, JSONValue?) {
-            let result = try await HTTPSClient.json(
-                origin: origin,
-                method: "POST",
-                path: "/devices/push-token",
-                headers: ["authorization": "Bearer \(apiToken)"],
-                body: body,
-                leafPin: credentials.leafPin,
-                caCertBase64: credentials.caCertBase64,
-                timeout: 15
-            )
-            return (result.status, result.json)
-        }
+        let body = Self.pushTokenBody(hexToken: hexToken, environment: environment, name: name)
 
         var apiToken = try await ensureAPIToken()
-        var (status, json) = try await attempt(apiToken)
+        var (status, json) = try await postPushToken(body, to: origin, apiToken: apiToken, credentials: credentials)
         let firstErrorCode = json?["error"]?.stringValue ?? ""
  // auth/revoked must not be retried (the device is blacklisted: re-pair).
         if status == 401, firstErrorCode == "auth/revoked" {
+            recordProfileOutcome(.needsRepair)
             throw LinkError.remote(RemoteError(code: firstErrorCode, message: L10n.t("设备已被撤销，请重新配对")))
         }
         if status == 401 {
             apiToken = try await ensureAPIToken(forceRefresh: true)
-            (status, json) = try await attempt(apiToken)
+            (status, json) = try await postPushToken(body, to: origin, apiToken: apiToken, credentials: credentials)
         }
         let errorCode = json?["error"]?.stringValue ?? "push-token-registration-failed"
         if status == 200, json?["ok"]?.boolValue == true {
@@ -586,6 +579,7 @@ extension LinkService {
             )
         }
         if status == 401, errorCode == "auth/revoked" {
+            recordProfileOutcome(.needsRepair)
             throw LinkError.remote(RemoteError(code: errorCode, message: L10n.t("设备已被撤销，请重新配对")))
         }
         if status == 400 {
@@ -598,6 +592,188 @@ extension LinkService {
             throw LinkError.remote(RemoteError(code: errorCode, message: message))
         }
         throw LinkError.httpStatus(status, errorCode)
+    }
+
+    // MARK: - 多 Mac：APNs token 广播（DD-09 / BASIS-08 / AC-13）
+
+    /// 一次广播的结果摘要（给 IMP-6 记日志 / 诊断；不需要可忽略）。
+    struct PushTokenBroadcastReport {
+        /// 2xx 完成上报的档案。
+        var delivered: [UUID] = []
+        /// 收到 `auth/revoked`、已置 `needsRepair` 的档案。
+        var needsRepair: [UUID] = []
+        /// 网络等失败、已标记待补报的档案。
+        var pendingRetry: [UUID] = []
+        /// 跳过（当前档案走 `registerPushToken`；`needsRepair` 的档案不上报）。
+        var skipped: [UUID] = []
+    }
+
+    /// 对**每个非当前**档案上报 APNs token（DD-09）：现状只发当前凭据的 origin，token 轮换后其它 Mac 的推送会
+    /// 静默失效。每个档案：取一次性 api token（`oneTimeAPIToken(for:)`，不污染当前连接的 token 状态）→
+    /// `POST /devices/push-token` 到**该档案**的 origin。处置：2xx 完成；`auth/revoked` → 只把**该档案**置
+    /// `needsRepair`（不触发全局 `clearPairing`）；其它失败 → 记日志并标记「待补报」（`pendingPushTokenProfileIds`），
+    /// 在该档案下次 `bind` 连接成功（AppModel 既有 `$phase` 观察重发）或探测成功（`retryPendingPushToken(for:)`）时补报。
+    /// `lastOutcome == .needsRepair` 的档案跳过（已被 Mac 撤销，鉴权必败）。
+    ///
+    /// 调用：IMP-6（`push.onToken` 首次取得 / 变更时）。真值：各 Mac 侧 `devices.json` 的 `pushToken`；
+    /// App 侧只有 `needsRepair` 档案的 `lastOutcome` 落盘，待补报标记在内存。
+    @discardableResult
+    func broadcastPushToken(
+        _ rawToken: String,
+        environment: String = "sandbox",
+        name: String? = nil
+    ) async -> PushTokenBroadcastReport {
+        var report = PushTokenBroadcastReport()
+        guard APNsTokenValidator.isValidHex(rawToken) else {
+            linkDebug("push-token broadcast skipped: invalid hex")
+            return report
+        }
+        let hexToken = rawToken.replacingOccurrences(of: " ", with: "").lowercased()
+        let body = Self.pushTokenBody(hexToken: hexToken, environment: environment, name: name)
+        pendingPushToken = (hexToken, environment, name)
+        let currentId = boundProfileId
+        let profiles = profileStore.loadOrMigrate()
+        for profile in profiles where profile.id != currentId {
+            if profile.lastOutcome == .needsRepair {
+                report.skipped.append(profile.id)
+                continue
+            }
+            switch await deliverPushToken(body, to: profile) {
+            case .delivered:
+                pendingPushTokenProfileIds.remove(profile.id)
+                report.delivered.append(profile.id)
+            case .revoked:
+                pendingPushTokenProfileIds.remove(profile.id)
+                recordProfileOutcome(.needsRepair, for: profile.id)
+                report.needsRepair.append(profile.id)
+            case .failed(let message):
+                pendingPushTokenProfileIds.insert(profile.id)
+                report.pendingRetry.append(profile.id)
+                linkDebug("push-token broadcast to \(profile.displayName) pending: \(message)")
+            }
+        }
+        return report
+    }
+
+    /// 探测成功后的补报（`MacHealthProbe.onProbeSuccess` → 这里）：档案在待补报名单里才发，成功即止；
+    /// 补报时收到 `auth/revoked` 同广播处置（只把该档案置 `needsRepair`）。
+    /// 调用：IMP-6 的探测回调（或把 `MacHealthProbe.onProbeSuccess` 指到它）。真值：Mac 侧 `devices.json` 的 `pushToken`。
+    func retryPendingPushToken(for profile: MacProfile) async {
+        guard pendingPushTokenProfileIds.contains(profile.id), let pending = pendingPushToken,
+              let latest = profileStore.profile(id: profile.id), latest.id != boundProfileId,
+              latest.lastOutcome != .needsRepair else { return }
+        let body = Self.pushTokenBody(hexToken: pending.hex, environment: pending.environment, name: pending.name)
+        switch await deliverPushToken(body, to: latest) {
+        case .delivered:
+            pendingPushTokenProfileIds.remove(profile.id)
+        case .revoked:
+            pendingPushTokenProfileIds.remove(profile.id)
+            recordProfileOutcome(.needsRepair, for: latest.id)
+        case .failed:
+            break // 仍待补报，下次探测成功再试
+        }
+    }
+
+    /// 单个档案的上报结果；`revoked` 时由调用方决定置 `needsRepair`。
+    private enum PushTokenDelivery {
+        case delivered
+        case revoked
+        case failed(String)
+    }
+
+    /// 给一个非当前档案上报 token：取一次性 api token → POST 到该档案 origin。
+    /// 401（非 revoked）按当前路径同款重取一次 token 重试；`auth/revoked` 不重试。
+    private func deliverPushToken(_ body: JSONValue, to profile: MacProfile) async -> PushTokenDelivery {
+        let credentials = profile.credentials
+        guard let origin = credentials.originURL else { return .failed("origin 不可解析") }
+        var apiToken: String
+        do {
+            apiToken = try await oneTimeAPIToken(for: credentials)
+        } catch {
+            if Self.isAuthRevoked(error) { return .revoked }
+            return .failed(NetworkErrorInterpreter.message(for: error))
+        }
+        do {
+            var (status, json) = try await postPushToken(body, to: origin, apiToken: apiToken, credentials: credentials)
+            let code = json?["error"]?.stringValue ?? ""
+            if status == 401, code == "auth/revoked" { return .revoked }
+            if status == 401 {
+                apiToken = try await oneTimeAPIToken(for: credentials, forceRefresh: true)
+                (status, json) = try await postPushToken(body, to: origin, apiToken: apiToken, credentials: credentials)
+                let retryCode = json?["error"]?.stringValue ?? ""
+                if status == 401, retryCode == "auth/revoked" { return .revoked }
+            }
+            if (200..<300).contains(status), json?["ok"]?.boolValue == true { return .delivered }
+            return .failed("HTTP \(status) \(json?["error"]?.stringValue ?? "push-token-registration-failed")")
+        } catch {
+            return .failed(NetworkErrorInterpreter.message(for: error))
+        }
+    }
+
+    /// 给**指定凭据**取一个一次性 api token（DD-09 / DD-10 共用），**不碰**当前连接的 `apiToken` 状态：
+    /// 该档案 scope 下已有未过期的持久化 token 就直接用（与当前档案的 T2(B2) 快路径同款），
+    /// 否则 challenge/verify 换一个并持久化到**该档案自己的 scope**（下次切到它可复用；与当前 scope 互不干扰）。
+    /// 若该凭据就是当前绑定档案，直接走 `ensureAPIToken`。
+    func oneTimeAPIToken(for credentials: PairingCredentials, forceRefresh: Bool = false) async throws -> String {
+        if credentials == self.credentials, boundProfileId != nil {
+            return try await ensureAPIToken(forceRefresh: forceRefresh)
+        }
+        let scope = APITokenStore.scope(hostId: credentials.hostId, leafPin: credentials.leafPin)
+        if !forceRefresh, let scope, let stored = apiTokenStore.load(scope: scope),
+           stored.expiresAt.timeIntervalSinceNow > APITokenStore.minimumRemaining {
+            return stored.token
+        }
+        guard let origin = credentials.originURL else { throw LinkError.notPaired }
+        let minted = try await challengeVerify(
+            credentials: credentials,
+            origin: origin,
+            purpose: "api",
+            timeout: 15,
+            traceHeaders: currentTraceHeaders()
+        )
+        if let scope {
+            apiTokenStore.save(StoredAPIToken(token: minted.token, expiresAt: minted.expiresAt), scope: scope)
+        }
+        return minted.token
+    }
+
+    /// `POST /devices/push-token` 的请求体（当前路径与广播共用；`name` 截到 64 字）。
+    static func pushTokenBody(hexToken: String, environment: String, name: String?) -> JSONValue {
+        var fields: [String: JSONValue] = [
+            "deviceToken": .string(hexToken),
+            "environment": .string(environment),
+        ]
+        if let name, !name.isEmpty {
+            fields["name"] = .string(String(name.prefix(64)))
+        }
+        return .object(fields)
+    }
+
+    /// 发一次 `POST /devices/push-token`（Bearer api token，发往给定凭据的 origin）。
+    private func postPushToken(
+        _ body: JSONValue,
+        to origin: URL,
+        apiToken: String,
+        credentials: PairingCredentials
+    ) async throws -> (Int, JSONValue?) {
+        let result = try await unaryJSON(UnaryRequest(
+            origin: origin,
+            method: "POST",
+            path: "/devices/push-token",
+            headers: ["authorization": "Bearer \(apiToken)"],
+            body: body,
+            leafPin: credentials.leafPin,
+            caCertBase64: credentials.caCertBase64,
+            timeout: 15
+        ))
+        return (result.status, result.json)
+    }
+
+    /// 错误是否为 `auth/revoked`（Mac 已撤销本手机）：挑战阶段抛 `transport("设备凭据已失效（auth/revoked）…")`，
+    /// 上报阶段抛 `remote(code: "auth/revoked")`，两种都按描述文本里的错误码识别。
+    static func isAuthRevoked(_ error: Error) -> Bool {
+        if case .remote(let remote) = error as? LinkError, remote.code == "auth/revoked" { return true }
+        return (error as? LinkError)?.errorDescription?.contains("auth/revoked") == true
     }
 
  // MARK: - Session permission switch (M5)

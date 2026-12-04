@@ -52,6 +52,22 @@ final class SessionListCacheStore {
         self.identity = identity
     }
 
+    /// 按档案绑定（DD-05）：目录 = 该档案分区 `Caches/DSHmCache/<id>/`，identity =
+    /// 该档案凭据的指纹。写：绑定这台 Mac 的 `WorkspaceViewModel` 在刷新 / 冷启动恢复时；
+    /// 读：同档案下次冷启动。不带档案的 `init()` 是旧单槽薄封装，按「当前档案」解析。
+    convenience init(
+        profile: MacProfile,
+        fileManager: FileManager = .default,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.init(
+            directory: CacheIO.partitionDirectory(for: profile.id, fileManager: fileManager),
+            fileManager: fileManager,
+            now: now,
+            identity: { CacheIdentity.make(profile: profile) }
+        )
+    }
+
  /// Returns the cached raw list, or nil when absent / corrupt / outdated schema /
  /// past hard retention / **written by a different pairing**. Never throws and
  /// never crashes on bad bytes.

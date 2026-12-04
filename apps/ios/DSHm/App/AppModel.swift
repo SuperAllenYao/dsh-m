@@ -153,6 +153,9 @@ final class AppModel: ObservableObject {
 
     let link: LinkService
     let push = PushManager()
+ /// 多 Mac 的 App 层控制器（IMP-6）：档案列表 / 当前档案 / 切换 / 添加 / 改名 / 解绑 / 推送落地 / 探测调度。
+ /// `route` 的大类（配对页 vs 工作区）由它有没有档案决定；IMP-7 的界面直接读它的 `@Observable` 状态。
+    let macController: MacProfileController
  /// Deep-link session lookup table, refreshed from every `session/list` load.
     private var deepLinkResolver = SessionDeepLinkResolver()
  /// 通知 tap 的 deep link 在未配对时就到达（冷启动/配对前）：先记住，配对完成再跳。
@@ -205,6 +208,9 @@ final class AppModel: ObservableObject {
     private var approvalActionTask: Task<Void, Never>?
     private var silentPushThrottle = SilentPushThrottle()
     private var toastDismissTask: Task<Void, Never>?
+ /// 多 Mac（DD-09）：上一次已对**全部**档案广播过的 APNs token；只在首次取得 / 变更（或有待补报）时再广播，
+ /// 避免每次回前台 `reRegister()` 都对所有 Mac 重发。
+    private var lastBroadcastPushToken: String?
 
     init() {
  // task-2 diagnostic scaffold (env-gated): installs the keyboard-latency probe
@@ -222,12 +228,22 @@ final class AppModel: ObservableObject {
  // E2E scaffolding (env-gated, no product behavior): reset stored pairing
  // before LinkService reads the Keychain.
         if ProcessInfo.processInfo.environment["DSHM_RESET_PAIRING"] == "1" {
+ // 多 Mac（IMP-1 移交）：先按档案逐个清分区数据（缓存 / 草稿 / 偏好 / token），再清空档案列表；
+ // 旧单条凭据最后清，避免首启迁移又把它复制成第 1 个档案。
+            let profileStore = MacProfileStore.shared
+            for profile in profileStore.loadOrMigrate() {
+                profileStore.purgeUserData(id: profile.id)
+            }
+            profileStore.clearAll()
             CredentialStore().clear()
         }
         #if DEBUG
  // Debug-only E2E injection: save `DSHM_E2E_RELAY_CONFIG` before the pairing
  // UI reads the stored remote-server config. Absent from Release builds.
         E2EScaffolding.applyLaunchEnvironment()
+ // IMP-7 debug-only screenshot seeding (`-DSHM_DEBUG_PROFILES`): must run before
+ // `macController.bootstrap()` so the fake profiles are the ones bootstrapped. No-op without the flag.
+        DebugProfileSeed.applyLaunchEnvironment()
  // E2E: keep the screen awake while a UI test drives the app (push deep-link
  // tests otherwise race the auto-lock and tap a lock-screen notification).
         if ProcessInfo.processInfo.environment["DSHM_E2E"] == "1" {
@@ -236,13 +252,19 @@ final class AppModel: ObservableObject {
         #endif
         let link = LinkService()
         self.link = link
+ // 多 Mac：控制器在 LinkService 之后建（它按 current 自动绑定，IMP-4），这里只做首启迁移 + 镜像。
+        let macController = MacProfileController(link: link)
+        self.macController = macController
+        macController.bootstrap()
         if let forced = ProcessInfo.processInfo.environment["DSHM_FORCE_LANGUAGE"], !forced.isEmpty {
  // E2E scaffolding: pin the UI language so screenshot/assertion text is stable.
             language = forced.lowercased().hasPrefix("en") ? .english : .zhHans
         } else {
             language = AppLanguage.fromStored(UserDefaults.standard.string(forKey: "appLanguage"))
         }
-        route = link.credentials == nil ? .pairing : .workspaces
+ // 多 Mac：有档案 → 工作区；没有 → 首次配对页（AC-08：LinkService 已绑到 lastUsedAt 最大者）。
+        route = macController.profiles.isEmpty ? .pairing : .workspaces
+        wireMacController()
  // Surface the (E2E-only) first-screen marks to RootView's hidden element.
         FirstScreenMetrics.onChange = { [weak self] value in
             self?.firstScreenMetricsValue = value
@@ -339,13 +361,28 @@ final class AppModel: ObservableObject {
                     )
                     self.push.markRegistered(registration)
                 } catch let error as LinkError {
+ // 多 Mac（AC-12）：`auth/revoked` = Mac 已撤销本手机。连接层已把**当前档案**置 needsRepair（IMP-4），
+ // 这里不再 `clearPairing()` 回配对页——用户停在列表 + 横幅「重新配对」；这台 Mac 仍可解绑。
                     if case .remote(let remote) = error, remote.code == "auth/revoked" {
-                        self.link.clearPairing()
-                        self.route = .pairing
+                        self.pushDbg("push token rejected (auth/revoked); profile marked needsRepair, staying on list")
                     }
                     self.push.markRegistrationFailed(error.localizedDescription)
                 } catch {
                     self.push.markRegistrationFailed(error.localizedDescription)
+                }
+ // 多 Mac（DD-09 / AC-13）：token 首次取得 / 变更时对全部档案上报，其它 Mac 的推送才不会在 token 轮换后静默失效。
+ // 非当前档案用一次性鉴权；失败的记为待补报，在该档案下次连接 / 探测成功时由连接层补发。
+                if token != self.lastBroadcastPushToken || !self.link.pendingPushTokenProfileIds.isEmpty {
+                    self.lastBroadcastPushToken = token
+                    let report = await self.link.broadcastPushToken(
+                        token,
+                        environment: self.push.apnsEnvironment,
+                        name: AppSettings.deviceName
+                    )
+                    self.pushDbg(
+                        "push token broadcast delivered=\(report.delivered.count) needsRepair=\(report.needsRepair.count)"
+                            + " pending=\(report.pendingRetry.count) skipped=\(report.skipped.count)"
+                    )
                 }
             }
         }
@@ -369,14 +406,16 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
 
  // Notification tap -> deep link to the session from the APNs payload.
- // The payload carries only a session id; resolve it against the last
- // loaded session list so subagent sessions get their durable parent
- // address instead of a plain one (see SessionDeepLinkResolver).
+ // 多 Mac（DD-09）：payload 带 `hostId` 时先按它定位档案、不是当前就切过去、连上再打开会话；
+ // 旧插件不带 `hostId` → 沿用在当前连接里打开。同会话 no-op / 子代理地址解析逻辑不变（见 handlePushTap）。
         NotificationCenter.default.publisher(for: .dshmPushNotificationTapped)
             .receive(on: RunLoop.main)
             .sink { [weak self] notification in
                 guard let self else { return }
-                self.handlePushTap(sessionId: notification.object as? String)
+                self.macController.handlePushTap(
+                    hostId: notification.userInfo?["hostId"] as? String,
+                    sessionId: notification.object as? String
+                )
             }
             .store(in: &cancellables)
 
@@ -410,12 +449,57 @@ final class AppModel: ObservableObject {
  // NotificationCenter post 会丢失，默认 `.workspaces` 路由就会覆盖掉它
  // （用户报障：点通知只进工作区列表）。这里领取 delegate 停放的 sessionId。
         PushDeepLinkInbox.shared.markLive()
-        if let parkedSessionId = PushDeepLinkInbox.shared.drain() {
+        if let parked = PushDeepLinkInbox.shared.drainTarget() {
             if link.credentials == nil {
-                pendingDeepLinkSessionId = parkedSessionId
+                pendingDeepLinkSessionId = parked.sessionId
             } else {
-                handlePushTap(sessionId: parkedSessionId)
+                macController.handlePushTap(hostId: parked.hostId, sessionId: parked.sessionId)
             }
+        }
+    }
+
+ /// 多 Mac：把控制器的回调接到 AppModel（在 `route` 初始化之后调）。
+ /// - 当前档案改变 → 离开旧 Mac 的会话页、清旧 Mac 的会话查找表、决定大类路由；
+ /// - 推送落地 → 既有 `handlePushTap(sessionId:)`（同会话 no-op、子代理地址、未连接挂起都在里面）。
+    private func wireMacController() {
+        macController.onOpenSession = { [weak self] sessionId in
+            self?.handlePushTap(sessionId: sessionId)
+        }
+        macController.onCurrentWillChange = { [weak self] _ in
+            guard let self else { return }
+ // 滚动位置由 IMP-7 通过 onSaveScrollPosition 自己存；这里只处理路由与会话表。
+            self.subagentRoute = nil
+            self.deepLinkResolver.reset()
+            self.knownSessionIds = []
+            self.deepLinkResolveTask?.cancel()
+            self.deepLinkResolveTask = nil
+            self.deepLinkResolveToken = nil
+        }
+        macController.onCurrentDidChange = { [weak self] current in
+            self?.applyCurrentProfileChange(current)
+        }
+    }
+
+ /// 当前档案改变后的大类路由：没有档案 → 首次配对页；有档案且还停在配对页 → 进工作区（配对前点过通知就回放）；
+ /// 正看着旧 Mac 的会话页 → 回列表（会话属于旧 Mac，AC-13「返回后列表停在 B」）。
+    private func applyCurrentProfileChange(_ current: MacProfile?) {
+        guard current != nil else {
+            subagentRoute = nil
+            route = .pairing
+            return
+        }
+        if case .session = route {
+            subagentRoute = nil
+            route = .workspaces
+        } else if case .pairing = route {
+            subagentRoute = nil
+            route = .workspaces
+ // 配对前点过通知：配对完成后再补跳会话详情，而不是丢掉这次意图。
+            if let pending = pendingDeepLinkSessionId {
+                pendingDeepLinkSessionId = nil
+                openSession(pending)
+            }
+            push.bootstrap()
         }
     }
 
@@ -424,6 +508,8 @@ final class AppModel: ObservableObject {
     func start() {
         push.bootstrap()
         push.reRegister()
+ // 多 Mac（DD-03）：首帧就按前台处理——启动一轮非当前档案探测 + 60 秒周期（scenePhase 的首次 .active 不一定触发 onChange）。
+        macController.sceneDidBecomeActive()
     }
 
  // MARK: - P0-5 foreground resume
@@ -491,6 +577,7 @@ final class AppModel: ObservableObject {
  /// can tell a real resume from a cold launch / control-center blip.
     func handleAppEnteredBackground() {
         enteredBackgroundAt = Date()
+        macController.sceneDidEnterBackground()
     }
 
  /// Scene became `.active`: P0-5 reuse-first resume. Called from `RootView`
@@ -499,6 +586,8 @@ final class AppModel: ObservableObject {
     func handleAppBecameActive() {
         let backgroundedSeconds = enteredBackgroundAt.map { Date().timeIntervalSince($0) }
         enteredBackgroundAt = nil
+ // 多 Mac（DD-03）：回前台先探测一轮非当前档案并（重新）启动周期；与当前连接怎么恢复无关。
+        macController.sceneDidBecomeActive()
         let networkPathChanged = link.networkPathChangedSinceConnect
         switch Self.foregroundAction(
             phase: link.phase,
@@ -714,17 +803,8 @@ final class AppModel: ObservableObject {
 
  // MARK: - Navigation
 
-    func didPair() {
-        subagentRoute = nil
- // 配对前点过通知：配对完成后再补跳会话详情，而不是丢掉这次意图。
-        if let pending = pendingDeepLinkSessionId {
-            pendingDeepLinkSessionId = nil
-            openSession(pending)
-        } else {
-            route = .workspaces
-        }
-        push.bootstrap()
-    }
+ /// 多 Mac：配对成功不再走这里——配对面板调 `macController.didPair(credentials:hostName:)`，
+ /// 当前档案改变后由 `applyCurrentProfileChange` 决定路由、回放配对前点过的通知深链、重新注册推送。
 
  /// Opens a session by id (list taps and notification deep links).
  ///
@@ -1048,10 +1128,12 @@ final class AppModel: ObservableObject {
         route = .workspaces
     }
 
+    /// AC-36：「清除配对并重新配对」入口已删除——解绑走 `macController.unpair(id:)`（确认 + 分流 + 清分区数据）。
+    /// 过渡期保留方法名只为让 `WorkspaceListView` 的旧菜单项继续编译（IMP-7 会把那个菜单项连同本方法一起删掉）；
+    /// 现在它只打开「添加 Mac」面板，不再清任何东西。
+    @available(*, deprecated, message: "AC-36：入口已删除；IMP-7 移除菜单项后删除本方法")
     func startOverPairing() {
-        link.clearPairing()
-        subagentRoute = nil
-        route = .pairing
+        macController.addMac()
     }
 
     #if DEBUG
