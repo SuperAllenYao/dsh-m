@@ -3423,13 +3423,18 @@ final class LinkService: ObservableObject {
                 return .failed(protocolError.localizedDescription)
             } catch {
                 let reason = NetworkErrorInterpreter.message(for: error)
-                if isCredentialRejection(error) { return .credentialRejected(reason) }
- // Old plugin / flag off: the anonymous `?proto=2` upgrade is
- // refused (401/403/503) before any frame — fall back to M1.
+ // DEF-025：升级阶段（首帧之前）的 401/403/503 表示「对端说不出 dsh-m/2」
+ // ——旧插件、features.muxRpc 未开（新装 Mac 的默认值）或网关拒绝——不是
+ // 本机凭据被撤销。必须先回退 M1，让 legacy 路径用 credential 走
+ // /auth/challenge 自己判定（真的 auth/revoked 会在那里被识别成
+ // needsRepair）。此判断必须排在 isCredentialRejection 之前：后者把任意
+ // .httpStatus(401/403) 当凭据拒绝，先判会把「flag 关」误标成「设备已被
+ // 撤销 / 需要重新配对」并卡死（新装 Mac 未显式开 muxRpc 时必现）。
                 if case .httpStatus(let status, _) = error as? LinkError,
                    status == 401 || status == 403 || status == 503 {
                     return .useLegacy(L10n.f("dsh-m/2 升级被拒绝（HTTP %lld）", status))
                 }
+                if isCredentialRejection(error) { return .credentialRejected(reason) }
                 return .failed(reason)
             }
         }

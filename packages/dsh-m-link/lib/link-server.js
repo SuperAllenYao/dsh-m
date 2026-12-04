@@ -86,7 +86,7 @@ import { detectListLiteRequest, isSessionListEndpoint, LIST_LITE_HEADER, trimSes
 import { buildProjectedPage } from './proj-encode.js';
 
 const PLUGIN_NAME = 'dsh-m-link';
-const PLUGIN_VERSION = '2.27.0';
+const PLUGIN_VERSION = '2.27.1';
 const MUX_PATH = '/api/remote.mux';
 
 /**
@@ -199,12 +199,13 @@ const DEFAULTS = {
   httpKeepAliveTimeoutMs: 120_000,
  // P1 (<internal-doc>): single-WSS transport with
  // in-band `hello` auth, `rpc/unary` over the mux socket and session
- // `resume{logEpoch,sid}`. DEFAULT OFF: when off the plugin behaves exactly
- // like M1/M2b (two-TLS protocol, frame-level byte bridge). Enabling it only
- // changes behaviour for clients that opt in with `GET /api/remote.mux?proto=2`;
- // legacy clients keep using the old path, which is the dual-stack rollout.
+ // `resume{logEpoch,sid}`. DEFAULT ON (2026-12-04, DEF-025): a fresh install
+ // must get the single-WSS path with no configuration, because the App enables
+ // it by default and only legacy-only plugins force a fallback. Explicit
+ // `features.muxRpc: false` stays as the rollback switch: the plugin then
+ // behaves exactly like M1/M2b and the App falls back automatically.
   features: {
-    muxRpc: false,
+    muxRpc: true,
     muxRpcResumeWindowMs: P1_LIMITS.resumeWindowMs,
     muxRpcReplayBytes: P1_LIMITS.replayBytes,
     muxRpcReplayFrames: P1_LIMITS.replayFrames,
