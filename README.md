@@ -4,6 +4,16 @@
 
 DSH-m 通过自托管、TLS 证书钉扎的桥接，把 iPhone App **DSH-m** 连接到 Mac 上的 DSH 桌面。你可以在手机上浏览工作区与会话、阅读实时数据流、处理审批与用户提问、接收推送通知，并远程切换会话的权限预设 —— 无论身处同一局域网，还是通过自己在公网部署的 relay。
 
+## 安装（DSH 桌面端插件）
+
+在 DSH 桌面端打开 **插件 → 添加插件**，粘贴本仓库地址即可安装：
+
+```text
+https://github.com/SuperAllenYao/dsh-m
+```
+
+安装完成后重启 DSH 桌面端，在设置页的「DSH-m 手机连接」里扫码配对 iPhone。插件包由仓库根目录的 `package.json` 声明（入口在 `packages/dsh-m-link`），安装不需要构建步骤；`packages/dsh-m-link/assets/relay` 提供「一键部署自托管中转」所需的 relay 资产。
+
 ## 状态
 
 当前版本 **v2.27.0**（2026-12-04）。已交付的能力：
@@ -65,7 +75,7 @@ DSH-m 通过自托管、TLS 证书钉扎的桥接，把 iPhone App **DSH-m** 连
 
 ## 源码仓库说明
 
-本仓库只公开源代码、README 与 release notes。构建配置（XcodeGen 工程、`package.json`/`go.mod`）、资源文件、单元/E2E 测试、部署脚本与密钥配置均不在公开仓库内，因此不能直接从本仓库构建或运行测试。产品安装与使用请以 release notes 和官方发布渠道为准。
+本仓库公开插件源码、安装所需的打包声明（根目录 `package.json`、`packages/dsh-m-link/cordis.patch.yml`、`packages/dsh-m-link/assets/relay`）、README 与 release notes；App 的构建配置（XcodeGen 工程、`go.mod`）、单元/E2E 测试、部署脚本与密钥配置不在公开仓库内，因此 App 不能直接从本仓库构建。
 
 ## 安全说明
 
@@ -86,6 +96,16 @@ MIT
 Remote access to your [DeepSeek Harness](https://deepseek.com) desktop from an iPhone.
 
 DSH-m connects the iOS app **DSH-m** to your Mac's DSH desktop through a self-hosted, TLS-pinned bridge. Browse workspaces and sessions, read live streams, answer approvals and user questions, receive push notifications, and switch a session's permission preset remotely — from your LAN or through your own relay on the public internet.
+
+## Install (DSH Desktop plugin)
+
+In DSH Desktop, open **Plugins → Add plugin** and paste this repository address:
+
+```text
+https://github.com/SuperAllenYao/dsh-m
+```
+
+Restart DSH Desktop after it installs, then pair your iPhone from the "DSH-m phone connection" settings page. The package is declared by the `package.json` at the repository root (the plugin entry lives in `packages/dsh-m-link`), so installation needs no build step; `packages/dsh-m-link/assets/relay` ships the relay assets used by one-click self-hosted relay deployment.
 
 ## Status
 
@@ -137,7 +157,7 @@ Not included: peer-to-peer (P2P) connectivity. Public access relies on a relay y
 
 ## Source-only repository
 
-This repository publishes source code, README and release notes only. Build configuration (XcodeGen project, `package.json`/`go.mod`), resources, unit/E2E tests, deployment scripts and key configuration are not included, so the repo cannot be built or tested directly. Use release notes and the official distribution channel for installation and usage.
+This repository publishes the plugin sources together with the packaging the installer needs — the root `package.json`, `packages/dsh-m-link/cordis.patch.yml` and `packages/dsh-m-link/assets/relay` — plus README and release notes. Build configuration for the app (XcodeGen project, `go.mod`), unit/E2E tests, deployment scripts and key configuration are not included, so the iPhone app cannot be built from this repository directly.
 
 ## Security notes
 
