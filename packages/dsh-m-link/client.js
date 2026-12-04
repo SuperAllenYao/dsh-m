@@ -410,6 +410,16 @@ window.__ModuleLoader__.load({
 		return String(note?.text ?? "");
 	}
 
+ // DEF-024: sub-line of the address note in the FAILED state. The join never happened
+ // there, so the success copy「已按现有地址接入」would be false; say what was tried.
+ // Nothing is claimed about the server (join / keep changed nothing, upgrade restores).
+	function addressNoteFailedLine(note) {
+		const server = typeof note?.server === "string" ? note.server.trim() : "";
+		return server.length > 0
+			? "这次没能按服务器对外地址 " + server + " 接入。"
+			: "这次没能按服务器对外地址接入。";
+	}
+
  // AC-34 subtitle (DEC-22, #deploy-fresh copy). Only `fresh` carries one.
 		function deployResultSubtitle(result) {
 			if (result?.kind === "fresh") return "一台服务器只运行一份中转服务，其它 Mac 直接接入即可";
@@ -554,7 +564,7 @@ window.__ModuleLoader__.load({
 		// shows the consequences and a danger-styled 「确认更新对外地址」, which fires
 		// `onConfirmUpdate` → the whole deploy re-runs with `updateAddress: true`.
 		function AddressNoteBox(props) {
-		const { note, disabled, onConfirmUpdate } = props;
+		const { note, failed, disabled, onConfirmUpdate } = props;
 		const [open, setOpen] = React.useState(false);
 		if (note === undefined || note === null || typeof note !== "object") return null;
 		return h(
@@ -564,7 +574,7 @@ window.__ModuleLoader__.load({
 			// Built from `addressNote.input` / `addressNote.server`; the engine's `text` is
 			// only the fallback when either field is missing.
 			h("div", { style: styles.noticeTitle }, "ℹ " + addressNoteHeadline(note)),
-			h("div", { style: styles.sub }, "已按现有地址接入，服务器上的服务没有改动。"),
+			h("div", { style: styles.sub }, failed === true ? addressNoteFailedLine(note) : "已按现有地址接入，服务器上的服务没有改动。"),
 			h(
 				"details",
 				{ style: { marginTop: "4px" }, open, onToggle: (event) => setOpen(event.target.open === true) },
@@ -800,6 +810,12 @@ window.__ModuleLoader__.load({
 			const currentTunnel = env?.tunnel;
 			const active = status?.active === true;
 			const done = status?.state === "done";
+			// DEF-024: the address note must also exist in the failed state. Its engine
+			// counterpart (addressNote) is decided at plan time (typed address ≠ server
+			// publicHost) and the self-check then runs against the SERVER's address — so
+			// "address really changed, old address unreachable" fails exactly here, and
+			// without the entry the address could never be updated (AC-31).
+			const failed = status?.state === "failed";
 			const result = status?.result;
 			const sshMissing = env !== undefined && env.sshAvailable !== true;
 			const assetsMissing = env !== undefined && Array.isArray(env.assets?.targets) && env.assets.targets.length === 0;
@@ -908,7 +924,9 @@ window.__ModuleLoader__.load({
 				),
 				// AC-30/31: the address note sits right under the deploy button, before
 				// the step log (prototype dDeployPage: form card → addrNote → log → result).
-				done && result !== undefined ? h(AddressNoteBox, { note: result.addressNote, disabled: busy || active, onConfirmUpdate: () => startDeploy({ updateAddress: true }) }) : null,
+				// DEF-024: also mounted in the failed state (see `failed` above); without an
+				// addressNote the box renders nothing, so plain failures stay as they were.
+				(done || failed) && result !== undefined ? h(AddressNoteBox, { note: result.addressNote, failed, disabled: busy || active, onConfirmUpdate: () => startDeploy({ updateAddress: true }) }) : null,
 				h(DeployStepList, { steps: status?.steps }),
 				status?.prompt?.kind === "host-fingerprint"
 					? h(

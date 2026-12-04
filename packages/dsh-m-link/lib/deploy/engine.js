@@ -947,7 +947,7 @@ export class DeployEngine {
       pin: installed.pin,
       timeoutMs: 10_000,
     });
-    if (check.ok !== true) throw toDeployError(check.error ?? new DeployError(CODES.networkUnreachable, '外网自检失败'));
+    if (check.ok !== true) throw this.addressNotePointer(toDeployError(check.error ?? new DeployError(CODES.networkUnreachable, '外网自检失败')), plan, run, host);
     run.verifyHealth = check.health;
     this.logRun(run, 'info', '外网 healthz 通过: ' + JSON.stringify(check.health ?? {}).slice(0, 300));
     this.logRun(run, 'info', 'TLS pin 校验通过: ' + String(installed.pin));
@@ -958,6 +958,30 @@ export class DeployEngine {
     } else {
       this.setStep(run, 'verify', 'ok', '外网 healthz + TLS pin ok');
     }
+  }
+
+  /**
+   * DEF-024: `plan.addressNote` (AC-30) means the typed address differs from the
+   * server's publicHost, so the self-check in stepVerify ran against the SERVER's
+   * address — not the one the user typed. When that address is unreachable there are
+   * two very different causes: the server moved to the typed address, or the server's
+   * own address is really blocked. The probe's hint only knows the second one
+   * (security group / firewall). Prefix the hint with what was actually probed and the
+   * way out (「更新对外地址」); code / message / detail are kept untouched.
+   * 调用方：stepVerify（自检失败）；真值：plan.addressNote.input / .server、plan.publicHost、plan.controlPort。
+   * @param {any} error @param {any} plan @param {DeployRun} run @param {string} host
+   */
+  addressNotePointer(error, plan, run, host) {
+    const note = plan?.addressNote;
+    if (note === undefined || note === null) return error;
+    const typed = typeof note.input === 'string' && note.input.length > 0 ? note.input : String(run.input.host);
+    const pointer = '本次自检的是服务器对外地址 ' + host + ':' + String(plan.controlPort) + '（你填的是 ' + typed + '）。若服务器地址确实已变为 ' + typed + '，请使用「更新对外地址」';
+    const hint = typeof error.hint === 'string' && error.hint.length > 0 ? pointer + '；若没变，按此排查：' + error.hint : pointer + '。';
+    return new DeployError(error.code, error.message, {
+      hint,
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+      ...(error.cause === undefined ? {} : { cause: error.cause }),
+    });
   }
 
  /** @param {DeployRun} run @param {any} plan @param {any} installed @param {any} facts
