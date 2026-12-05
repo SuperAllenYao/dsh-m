@@ -6,58 +6,74 @@
 <title>DSH-m — Support</title>
 <style>
   :root { color-scheme: light dark; }
-  body { max-width: 640px; margin: 0 auto; padding: 56px 24px 96px;
-         font: 17px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  body { max-width: 680px; margin: 0 auto; padding: 56px 24px 96px;
+         font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
   h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
-  h2 { font-size: 18px; margin: 34px 0 8px; }
+  h2 { font-size: 18px; margin: 32px 0 8px; }
   ol, ul { padding-left: 20px; }
   a { color: #0a66c2; }
   .cn { margin-top: 64px; padding-top: 28px; border-top: 1px solid rgba(127,127,127,.3); }
 </style>
 </head>
 <body>
-<h1>Support</h1>
+<h1>DSH-m Support</h1>
 
-<p>DSH-m connects your iPhone to DeepSeek Harness on your Mac. You need a Mac running the DSH-m link plugin, iOS 18 or later, and, for direct pairing, both devices on the same Wi-Fi.</p>
+<p>DSH-m connects an iPhone to DeepSeek Harness running on a Mac.</p>
 
-<h2>Pair your Mac</h2>
+<h2>Requirements</h2>
+<ul>
+  <li>A Mac running DeepSeek Harness with the DSH-m link plugin installed and running.</li>
+  <li>iOS 18 or later.</li>
+  <li>For direct pairing, the iPhone and the Mac must be connected to the same Wi-Fi network.</li>
+  <li>For access outside the local network, a relay server operated by the user (optional).</li>
+</ul>
+
+<h2>Pairing Procedure</h2>
 <ol>
-  <li>On the Mac, open the DSH-m link panel and leave it on the pairing screen.</li>
-  <li>In the app, tap <em>Add Mac</em>.</li>
-  <li>Scan the QR code, or type the 8-digit code.</li>
-  <li>Allow Local Network when iOS asks.</li>
+  <li>On the Mac, open the DSH-m link panel and keep it on the pairing screen.</li>
+  <li>In the App, tap <em>Add Mac</em>.</li>
+  <li>Scan the QR code displayed on the Mac, or enter the 8-digit pairing code.</li>
+  <li>Allow Local Network access when prompted by iOS.</li>
 </ol>
 
-<h2>If something doesn't work</h2>
-<p><strong>The app can't find the Mac.</strong> Check that both devices are on the same Wi-Fi. Then open iOS Settings → DSH-m and make sure Local Network is on.</p>
-<p><strong>The pairing code is rejected.</strong> Codes last two minutes and work once. Tap <em>Refresh code</em> on the Mac and try again.</p>
-<p><strong>No notifications.</strong> Turn on notifications in iOS Settings → DSH-m, then reopen the app so it can register with your Mac.</p>
-<p><strong>Remote access fails.</strong> Check that your relay is running and that the app has the current address and certificate pin.</p>
+<h2>Troubleshooting</h2>
+<p><strong>The App cannot find the Mac.</strong> Verify that both devices are connected to the same Wi-Fi network, and that Local Network access is enabled for DSH-m in iOS Settings.</p>
+<p><strong>The pairing code is rejected.</strong> Pairing codes expire after two minutes and can be used only once. Select <em>Refresh code</em> on the Mac and try again.</p>
+<p><strong>Notifications are not received.</strong> Enable notifications for DSH-m in iOS Settings, then reopen the App so that it can register its device token with the Mac.</p>
+<p><strong>Remote access fails.</strong> Verify that the relay server is running, and that the App is configured with the current relay address and certificate pin.</p>
 
-<h2>Still stuck</h2>
-<p>Email <a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a> with your iOS version, Mac model, and what you tried. I read everything and usually reply within a couple of days.</p>
+<h2>Contact</h2>
+<p>For further assistance, send an email to <a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a> and include the iOS version, Mac model and a description of the issue.</p>
 
 <div class="cn" lang="zh-Hans">
-<h1>支持</h1>
+<h1>DSH-m 支持</h1>
 
-<p>DSH-m 把 iPhone 连到 Mac 上的 DeepSeek Harness。需要一台装好 DSH-m 连接插件的 Mac、iOS 18 或更高版本；直连配对时，两台设备要在同一个 Wi-Fi 下。</p>
+<p>DSH-m 用于将 iPhone 连接至 Mac 上运行的 DeepSeek Harness。</p>
 
-<h2>配对 Mac</h2>
+<h2>使用条件</h2>
+<ul>
+  <li>一台运行 DeepSeek Harness、并已安装并运行 DSH-m 连接插件的 Mac。</li>
+  <li>iOS 18 或更高版本。</li>
+  <li>直连配对时，iPhone 与 Mac 需连接同一 Wi-Fi 网络。</li>
+  <li>外网访问需要用户自行部署的中继服务器（可选）。</li>
+</ul>
+
+<h2>配对步骤</h2>
 <ol>
-  <li>在 Mac 上打开 DSH-m 连接面板，停在配对页面。</li>
-  <li>在 App 里点「添加 Mac」。</li>
-  <li>扫二维码，或输入 8 位配对码。</li>
-  <li>iOS 询问时允许本地网络。</li>
+  <li>在 Mac 上打开 DSH-m 连接面板，保持在配对页面。</li>
+  <li>在 App 中点击“添加 Mac”。</li>
+  <li>扫描 Mac 上显示的二维码，或输入 8 位配对码。</li>
+  <li>iOS 提示时，允许本地网络访问。</li>
 </ol>
 
-<h2>遇到问题</h2>
-<p><strong>找不到 Mac。</strong>先确认两台设备在同一个 Wi-Fi，再到 iOS 设置 → DSH-m 里确认本地网络是开的。</p>
-<p><strong>配对码被拒绝。</strong>配对码两分钟内有效，且只能用一次。在 Mac 上点「刷新配对码」，再试一次。</p>
-<p><strong>收不到通知。</strong>在 iOS 设置 → DSH-m 里打开通知，然后重新打开 App，让它把令牌注册到 Mac。</p>
-<p><strong>外网访问失败。</strong>确认你的中继正在运行，并检查 App 里保存的地址和证书 pin 是不是最新的。</p>
+<h2>故障排查</h2>
+<p><strong>无法找到 Mac。</strong>请确认两台设备连接同一 Wi-Fi 网络，并在 iOS 设置中为 DSH-m 开启本地网络权限。</p>
+<p><strong>配对码被拒绝。</strong>配对码有效期为两分钟且仅可使用一次。请在 Mac 上点击“刷新配对码”后重试。</p>
+<p><strong>无法收到通知。</strong>请在 iOS 设置中为 DSH-m 开启通知，然后重新打开 App，以便将设备令牌注册到 Mac。</p>
+<p><strong>外网访问失败。</strong>请确认中继服务器正在运行，并检查 App 中配置的地址与证书 pin 是否为最新。</p>
 
-<h2>还是不行</h2>
-<p>发邮件到 <a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a>，写上 iOS 版本、Mac 型号和你试过的操作。邮件我都会看，通常两天内回复。</p>
+<h2>联系方式</h2>
+<p>如需进一步协助，请发送邮件至 <a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a>，并附上 iOS 版本、Mac 型号及问题描述。</p>
 </div>
 </body>
 </html>
