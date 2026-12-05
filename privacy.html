@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH-m — Privacy</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { max-width: 640px; margin: 0 auto; padding: 56px 24px 96px;
+         font: 17px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 34px 0 8px; }
+  .date { opacity: .55; font-size: 14px; }
+  ul { padding-left: 20px; }
+  a { color: #0a66c2; }
+  .cn { margin-top: 64px; padding-top: 28px; border-top: 1px solid rgba(127,127,127,.3); }
+</style>
+</head>
+<body>
+<h1>Privacy</h1>
+<p class="date">Last updated December 5, 2026</p>
+
+<p>DSH-m is a small iPhone app I made to check on DeepSeek Harness while I'm away from my desk. It has no account system, and it doesn't collect anything about you.</p>
+
+<p>There is no analytics, no crash reporting, no advertising, and no server of mine in the middle.</p>
+
+<h2>Where your data goes</h2>
+<p>After you pair the app with your Mac, the two talk directly over a TLS connection pinned to your Mac's certificate. Your sessions, prompts, files and messages stay on your Mac and on your phone. I never see them.</p>
+<p>If you set up remote access, traffic goes through a relay server that you run yourself. It isn't mine and I have no access to it.</p>
+<p>If you turn on notifications, the app asks Apple for a device token. The token is stored on your Mac (or your relay) and used only to deliver notifications to your phone. It is not sent to me.</p>
+
+<h2>Permissions the app asks for</h2>
+<ul>
+  <li><strong>Camera.</strong> Only to scan the pairing QR code on your Mac. The image is handled on the phone and never uploaded.</li>
+  <li><strong>Local Network.</strong> To find your Mac on the same Wi-Fi.</li>
+  <li><strong>Notifications.</strong> To tell you when the agent needs an answer.</li>
+</ul>
+
+<h2>What stays on your phone</h2>
+<p>Pairing credentials live in the iOS Keychain. Cached session lists live in the app's cache so the list opens quickly. Unpairing a Mac or deleting the app removes them.</p>
+
+<h2>Children</h2>
+<p>DSH-m is a developer tool. It isn't aimed at children, and I don't knowingly collect anything from them.</p>
+
+<h2>Changes</h2>
+<p>If this page changes, I'll update it and the date above.</p>
+
+<h2>Contact</h2>
+<p><a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a></p>
+
+<div class="cn" lang="zh-Hans">
+<h1>隐私</h1>
+<p class="date">最后更新：2026 年 12 月 5 日</p>
+
+<p>DSH-m 是我给自己写的一个小 App，用来在离开工位时看看 Mac 上的 DeepSeek Harness。它没有账号体系，也不收集你的任何信息。</p>
+
+<p>没有统计，没有崩溃上报，没有广告，中间也没有一台属于我的服务器。</p>
+
+<h2>数据去了哪里</h2>
+<p>配对之后，手机和 Mac 直接通过 TLS 通信，并校验 Mac 的证书。你的会话、提示词、文件和消息留在 Mac 和手机上，我看不到。</p>
+<p>如果你配了外网访问，流量会经过你自己部署的中继。那台机器是你的，我没有权限访问。</p>
+<p>如果你开了通知，App 会向 Apple 申请一个设备令牌。令牌存在你的 Mac（或你的中继）上，只用来把通知送到你的手机，不会发给我。</p>
+
+<h2>App 会申请的权限</h2>
+<ul>
+  <li><strong>相机。</strong>只用来扫 Mac 上的配对二维码，图像在手机本地处理，不上传。</li>
+  <li><strong>本地网络。</strong>用来发现同一 Wi-Fi 下的 Mac。</li>
+  <li><strong>通知。</strong>智能体需要你时提醒你。</li>
+</ul>
+
+<h2>手机上会留下什么</h2>
+<p>配对凭证放在 iOS 钥匙串里；会话列表会缓存一份，这样打开 App 不用等。解绑 Mac 或删除 App，这些都会清掉。</p>
+
+<h2>儿童</h2>
+<p>DSH-m 是开发者工具，不面向儿童，我也不会故意收集儿童的信息。</p>
+
+<h2>变更</h2>
+<p>这一页有变化时，我会更新内容并改上面的日期。</p>
+
+<h2>联系</h2>
+<p><a href="mailto:gdjmywl@gmail.com">gdjmywl@gmail.com</a></p>
+</div>
+</body>
+</html>
