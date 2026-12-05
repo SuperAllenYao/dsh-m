@@ -182,6 +182,9 @@ final class MacProfileController {
     private(set) var profiles: [MacProfile] = []
     /// 当前档案 = `lastUsedAt` 最大者（AC-08）；只在切换 / 解绑 / 添加成功时改变。
     private(set) var current: MacProfile?
+    /// App Review Demo：假档案只存在于内存，不写 `MacProfileStore`（Keychain）。
+    private var demoProfile: MacProfile?
+    var isDemoMode: Bool { demoProfile != nil }
     /// 最近一次探测在线的非当前档案（IMP-7 画二值状态点用）。
     private(set) var probeOnline: Set<UUID> = []
     /// 提示条（已添加 / 已解绑）；自动消失。
@@ -274,6 +277,25 @@ final class MacProfileController {
     /// 不再 `bind`：`LinkService.init` 已经绑到 `current`（IMP-4）。真值：`profiles` / `current`（内存）。
     func bootstrap() {
         _ = store.loadOrMigrate()
+        syncFromStore()
+    }
+
+    // MARK: - App Review Demo（不打真实配对 / 不落 Keychain）
+
+    /// 把假档案镜像进内存（`profiles` / `current`）；`LinkService` 的假通道由
+    /// `AppModel` 在通道连上后调 `adoptDemoChannel` 接入。入口仅在「没有真实档案」
+    /// 的首启配对页出现，退出后恢复真实 store 内容。
+    func enterDemoMode(profile: MacProfile) {
+        demoProfile = profile
+        profiles = [profile]
+        current = profile
+    }
+
+    /// 清掉假档案镜像并回到真实 store 的状态（通常为空 → 首启配对页）。
+    func exitDemoMode() {
+        demoProfile = nil
+        profiles = []
+        current = nil
         syncFromStore()
     }
 
@@ -594,6 +616,7 @@ final class MacProfileController {
     /// 状态词（DEC-16 / DD-17）：当前这台按「档案 outcome + 当前轮 reason」决定，不再有「重连中·N」；
     /// 非当前档案只有 在线 / 已断开（从未在线：离线）；`needsRepair` 一律「需要重新配对」。
     func statusWord(for profile: MacProfile) -> String {
+        if isDemoMode { return L10n.t("Demo") }
         let fresh = store.profile(id: profile.id) ?? profile
         if fresh.lastOutcome == .needsRepair { return Texts.needsRepair }
         if fresh.id == current?.id {
@@ -676,6 +699,12 @@ final class MacProfileController {
 
     /// 把 store 的最新状态刷到内存镜像（link / probe 写过 store 之后、本类每次改动之后）。
     func syncFromStore() {
+        // Demo 档案只在内存：不能被 store 镜像覆盖（连接状态变化会高频触发这里）。
+        if let demoProfile {
+            if profiles != [demoProfile] { profiles = [demoProfile] }
+            if current != demoProfile { current = demoProfile }
+            return
+        }
         let latest = store.loadOrMigrate()
         if latest != profiles { profiles = latest }
         let latestCurrent = store.current

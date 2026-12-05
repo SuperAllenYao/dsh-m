@@ -102,6 +102,10 @@ final class LinkService: ObservableObject {
     var transportTeardownHookForTesting: (() -> Void)?
  /// 单测 seam：连接轮次的执行体（nil = 生产 `connectOnce`）。
     var connectRoundForTesting: (() async -> Void)?
+    /// App Review Demo：假通道接在 P1 seam 上时置位。所有网络生命周期入口直接
+    /// 短路（不拨号、不拆流、不清理连接池），保证 Demo 全程零网络请求。
+    private var demoChannelActive = false
+    var isDemoChannelActive: Bool { demoChannelActive }
     @Published var clientId: String?
  /// 当前连接上是否收到过 **本连接** 的 `$events` ready 帧。
  /// Host 只接受来自"拥有该事件流"的 Peer 的 `$events/result`；重连后沿用旧
@@ -1017,6 +1021,7 @@ final class LinkService: ObservableObject {
     func bind(profile: MacProfile) -> Int {
         connectionGeneration += 1
         tearDownForRebind()
+        demoChannelActive = false
         profileStore.touchUsed(profile.id)
         boundProfileId = profile.id
         credentials = profile.credentials
@@ -1046,6 +1051,7 @@ final class LinkService: ObservableObject {
     func unbind() {
         connectionGeneration += 1
         tearDownForRebind()
+        demoChannelActive = false
         credentials = nil
         boundProfileId = nil
         manuallyDisconnected = false
@@ -1469,6 +1475,7 @@ final class LinkService: ObservableObject {
  // MARK: - Connection lifecycle
 
     func startConnecting() {
+        guard !demoChannelActive else { return }
         guard credentials != nil else {
             phase = .unpaired
             return
@@ -1493,6 +1500,7 @@ final class LinkService: ObservableObject {
     /// 起一轮连接（`startConnecting` / `reconnectNow` / P1 关闭补轮共用；退避补轮同款语义）。
     /// 单测 seam `connectRoundForTesting` 非 nil 时执行它而不触网。
     private func spawnConnectRound() {
+        guard !demoChannelActive else { return }
         connectTask = Task { [weak self] in
             guard let self else { return }
             if let round = self.connectRoundForTesting {
@@ -1504,6 +1512,7 @@ final class LinkService: ObservableObject {
     }
 
     func reconnectNow(reason: String = "manual") {
+        guard !demoChannelActive else { return }
         guard credentials != nil else { return }
  // task-2: page enter + scenePhase + path change can all request a reconnect
  // in the same few milliseconds; restarting a just-started round would cancel
@@ -1655,6 +1664,22 @@ final class LinkService: ObservableObject {
         phase = .connected
     }
 
+    /// App Review Demo: bind an in-process fake channel without ever dialing.
+    /// `adoptLiveP1ChannelForTesting` assumes a real profile was already bound by
+    /// `bind(profile:)`; demo mode deliberately skips `bind` (and therefore
+    /// `MacProfileStore`) so no pairing credential is written.
+    func adoptDemoChannel(profile: MacProfile, channel: P1Channel) {
+        connectionGeneration += 1
+        tearDownForRebind()
+        demoChannelActive = true
+        credentials = profile.credentials
+        boundProfileId = profile.id
+        manuallyDisconnected = false
+        p1Channel = channel
+        p1Resume.adoptExistingChannelForTesting(channel)
+        phase = .connected
+    }
+
  /// 单测 seam：重挂轮次的执行体（nil = 生产 `connectOnce`）。见
  /// `runProjV1RemountLoop`。
     var projV1RemountRoundForTesting: (@MainActor () -> Void)?
@@ -1662,6 +1687,7 @@ final class LinkService: ObservableObject {
  /// Foreground resume: reconnect immediately; views rebuild from snapshots
  /// when `generation` changes.
     func handleForeground() {
+        guard !demoChannelActive else { return }
         guard credentials != nil, !manuallyDisconnected else { return }
         if phase.isConnected {
  // task-2: ".connected" on a network the socket was not dialed on is a
@@ -1734,6 +1760,7 @@ final class LinkService: ObservableObject {
     #endif
 
     func handlePageEnter() {
+        guard !demoChannelActive else { return }
         ReconnectMetrics.beginPageEnter(reason: "listPage")
         guard credentials != nil, !manuallyDisconnected else { return }
         switch phase {
@@ -1760,6 +1787,7 @@ final class LinkService: ObservableObject {
  /// The OS keeps the old socket open across Wi-Fi -> cellular until the TCP
  /// timeout; invalidating it here is what turns a 10s+ wait into a <1s reconnect.
     func handleNetworkPathChanged() {
+        guard !demoChannelActive else { return }
         #if DEBUG
         ScrollHitchProbe.mark("e2ePathChanged", ["phase": String(describing: phase)])
         #endif
