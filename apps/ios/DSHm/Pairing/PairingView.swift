@@ -152,7 +152,11 @@ struct PairingView: View {
             }
             relayConfig = RelayConfigStore.load()
             relayEntries = RelayConfigStore.loadList()
-            guard let payload = app.envPairingPayload, app.macController.profiles.isEmpty else { return }
+ // DEF-026 repro scaffolding (DEBUG, env-gated only): DSHM_AUTOPAIR_ADD=1 lets the
+ // second launch add another Mac from the payload while profiles already exist.
+            let autopairAdd = ProcessInfo.processInfo.environment["DSHM_AUTOPAIR_ADD"] == "1"
+            guard let payload = app.envPairingPayload,
+                  app.macController.profiles.isEmpty || autopairAdd else { return }
  // E2E scaffolding (env-gated, no product behavior): DSHM_AUTOPAIR=1
  // pairs directly from the launch payload for simulator smoke runs.
             if ProcessInfo.processInfo.environment["DSHM_AUTOPAIR"] == "1" {
