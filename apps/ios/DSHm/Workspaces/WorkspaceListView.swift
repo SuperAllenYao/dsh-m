@@ -483,15 +483,15 @@ struct WorkspaceListView: View {
                     }
                     .accessibilityIdentifier("workspace-menu-settings")
                     // AC-01 / DD-01：「设置」之后插入「DSH 插件安装」，原有五项不动。
-                    // 系统菜单项只渲染标题 + SF Symbol：自定义 HStack（角标块）会被吞成不可点的空行，
-                    // 字号 / 前景色 / `.badge` 也都被忽略，所以「新」角标以标题后缀呈现，
-                    // 并用 accessibilityLabel 把标签固定回「DSH 插件安装」（角标是装饰，不并入标签匹配）。
-                    // `.tint` 仍生效（只染图标），让新入口的图标取 accent，对齐设计稿的强调项。
+                    // 系统菜单项只渲染标题 + SF Symbol，不能渲染设计稿的「新」角标块；
+                    // 用户 2026-12-09 决定不还原角标、不做可消失交互，直接删掉「新」文字，
+                    // 标题保持「DSH 插件安装」（DEF-001，证据见 fixes/DEF-001/）。
+                    // `.tint` 仍生效（只染图标），让该入口的图标取 accent，对齐设计稿的强调项。
                     Button {
                         showSetupGuide = true
                     } label: {
                         Label(
-                            L10n.t(SetupGuideContent.headerTitleKey) + " " + L10n.t("新"),
+                            L10n.t(SetupGuideContent.headerTitleKey),
                             systemImage: "puzzlepiece.extension"
                         )
                     }

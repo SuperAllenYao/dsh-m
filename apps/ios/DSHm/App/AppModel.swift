@@ -672,6 +672,33 @@ final class AppModel: ObservableObject {
         return address.sessionId != targetSessionId
     }
 
+    /// 前台推送展示抑制（纯逻辑，可单测）：App 在前台且当前详情页正是推送所属
+    /// 会话时，用户已经在页面里看到实时内容，系统通知不再展示（无横幅/声音/通知中心）。
+    ///
+    /// 边界：
+    /// - 只抑制「同一个会话」——其他会话、列表页、配对页、空 payload 一律照常展示；
+    /// - 子会话（subagent）详情页的 `address.sessionId` 是 childSessionId，同样按
+    ///   「正在看的会话」匹配（与 `shouldOpenPushDeepLink` 的地址语义一致）；
+    /// - payload 带 `hostId` 且与当前 Mac 不同时不抑制（跨 Mac 的同名/同 id 会话
+    ///   不能误判）；任一方缺 `hostId`（旧插件 / 未配对）时只按会话 id 判断。
+    nonisolated static func shouldSuppressForegroundPush(
+        appIsActive: Bool,
+        currentRoute: Route,
+        payloadSessionId: String?,
+        payloadHostId: String?,
+        currentHostId: String?
+    ) -> Bool {
+        guard appIsActive else { return false }
+        guard let targetSessionId = payloadSessionId, !targetSessionId.isEmpty else { return false }
+        guard case .session(let address) = currentRoute else { return false }
+        if let payloadHostId, !payloadHostId.isEmpty,
+           let currentHostId, !currentHostId.isEmpty,
+           payloadHostId != currentHostId {
+            return false
+        }
+        return address.sessionId == targetSessionId
+    }
+
  /// 通知 tap 的统一入口（前台横幅点击、冷启动停放、审批 fallback 都走这里）：
  /// 同会话 no-op，空 payload 回工作区列表。
     private func handlePushTap(sessionId rawSessionId: String?) {
