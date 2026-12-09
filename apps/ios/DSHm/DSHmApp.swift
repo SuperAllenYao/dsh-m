@@ -23,6 +23,11 @@ struct DSHmApp: App {
                     .environmentObject(appModel)
                 #endif
             }
+            .onAppear {
+ // 前台通知展示判定需要当前路由与当前 Mac：把 AppModel 交给 UIKit delegate
+ // （`AppDelegate.willPresent` 会按会话抑制冗余通知）。
+                appDelegate.appModel = appModel
+            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .active:
