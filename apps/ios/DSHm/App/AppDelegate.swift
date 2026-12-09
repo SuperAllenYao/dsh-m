@@ -16,6 +16,9 @@ extension Notification.Name {
 /// UIKit delegate needed for remote-notification registration callbacks. SwiftUI
 /// `App` receives it through `@UIApplicationDelegateAdaptor`.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+ /// App 层模型，由 `DSHmApp` 注入：前台通知展示判定需要当前路由与当前 Mac。
+    weak var appModel: AppModel?
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -57,21 +60,37 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         )
     }
 
- // Foreground presentation: keep the notification visible while the app is open.
+ // Foreground presentation: keep the notification visible while the app is open,
+ // except when the user is already looking at the very session that push belongs
+ // to — that banner is pure noise (the detail page already shows live content).
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
- // AC-13/AC-14：前台收到推送（提问/审批/状态变化）时广播一次
+        let userInfo = notification.request.content.userInfo
+        Task { @MainActor [weak self] in
+            let payload = PushNotificationPayload(userInfo: userInfo)
+            let suppress = AppModel.shouldSuppressForegroundPush(
+                appIsActive: UIApplication.shared.applicationState == .active,
+                currentRoute: self?.appModel?.route ?? .pairing,
+                payloadSessionId: payload.sessionId,
+                payloadHostId: payload.hostId,
+                currentHostId: self?.appModel?.macController.current?.credentials.hostId
+            )
+            if !suppress {
+ // AC-13/AC-14：前台展示了推送（提问/审批/状态变化）时广播一次
  // 「列表可刷新」提示。`$events` 之外的这条通道保证用户**停在列表页**时，
  // 卡片状态也能在推送到达后立即收敛，而不是等下一次 15s 兜底快照。
-        NotificationCenter.default.post(
-            name: .dshmPushPresentedInForeground,
-            object: nil,
-            userInfo: notification.request.content.userInfo
-        )
-        completionHandler([.banner, .list, .sound])
+ // 被抑制时不广播：用户正停在会话详情页，列表不可见，页面本身有实时流。
+                NotificationCenter.default.post(
+                    name: .dshmPushPresentedInForeground,
+                    object: nil,
+                    userInfo: userInfo
+                )
+            }
+            completionHandler(suppress ? [] : [.banner, .list, .sound])
+        }
     }
 
  // Notification response: default tap deep-links to the session; the approval

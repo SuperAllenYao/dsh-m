@@ -16,9 +16,10 @@ https://github.com/SuperAllenYao/dsh-m
 
 ## 状态
 
-当前版本 **v2.29.0**（2026-12-09）。已交付的能力：
+当前版本 **v2.30.0**（2026-12-09）。已交付的能力：
 
-- **本轮（v2.29.0）**：会话详情页头部一眼看到这台 Mac 的会话平均输出速度；官方账号登录时同一行还显示账号充值余额（金额与币种跟随账号）。App 与桌面插件全面支持简体中文 / English 切换——界面、推送通知、导出日志、错误提示立即跟随；英文界面不再夹杂中文，术语与桌面端一致；App 内的「DSH 插件安装」指引会按 App 语言展示对应语言的截图。修复手机在后台或已被系统回收时收不到「等待作答 / 等待审批」推送：桌面出现等待事件后约 10 秒内送达，点通知直达对应会话的待处理面板。
+- **本轮（v2.30.0）**：正停在某个会话的聊天页面时，这个会话的新通知不再重复弹出（横幅、声音、通知中心都不会出现）；停在列表、看着别的会话或 App 在后台时照常提醒。首页「···」菜单里的「DSH 插件安装」入口不再显示多余的「新」字。
+- **上一轮（v2.29.0）**：会话详情页头部一眼看到这台 Mac 的会话平均输出速度；官方账号登录时同一行还显示账号充值余额（金额与币种跟随账号）。App 与桌面插件全面支持简体中文 / English 切换——界面、推送通知、导出日志、错误提示立即跟随；英文界面不再夹杂中文，术语与桌面端一致；App 内的「DSH 插件安装」指引会按 App 语言展示对应语言的截图。修复手机在后台或已被系统回收时收不到「等待作答 / 等待审批」推送：桌面出现等待事件后约 10 秒内送达，点通知直达对应会话的待处理面板。
 - **上一轮（v2.27.1）**：新安装的 Mac 默认就启用最快的连接方式，装好配对即生效、零配置；在第二台 Mac 上装好插件用手机配对后，也不会再被误报「设备已被撤销 / 需要重新配对」——配对完成就能正常连上；升级前已经被误标的 Mac，升级后点一次「重新配对」即可恢复。
 - **上一轮（v2.27.0）**：一台手机可以同时连接多台 Mac——点开顶部的名字切换，各 Mac 的会话列表位置与草稿各自保留；同一台服务器只保留一份中转服务，新的 Mac 直接接入；服务器的对外地址变了，在部署页展开「更新对外地址」确认一次即可，手机重新扫码恢复连接；Mac 断开时原地显示「已断开」并自动重连。
 - **v2.26.0**：会话历史不再「只显示最新几条」——点开推送通知进入会话、或手机锁屏很久再解锁回到会话时，更早的消息会自动补全，顶部有加载进度；断线重连后在作答面板提交不再报错（审批同样适用）；手机刚从长时间锁屏恢复时打开会话不再闪现「连接未就绪」，改为加载中并自动接续。
@@ -111,9 +112,10 @@ Restart DSH Desktop after it installs, then pair your iPhone from the "DSH-m pho
 
 ## Status
 
-Current version **v2.29.0** (2026-12-09). What ships today:
+Current version **v2.30.0** (2026-12-09). What ships today:
 
-- **This release (v2.29.0)**: the session header shows this Mac's average output speed; with an official account signed in, the same line also shows the account's recharge balance (amount and currency follow the account). The app and the desktop plugin now fully support Simplified Chinese and English — the interface, notifications, exported logs, and error messages switch immediately, the English UI no longer mixes in Chinese and matches the desktop wording, and the in-app "Install DSH plugin" guide shows screenshots in the app's language. Fixed pending-answer and pending-approval notifications being missed while the phone was in the background or reclaimed by iOS: they now arrive within about 10 seconds and open the right session's pending panel.
+- **This release (v2.30.0)**: while you are already viewing a session's chat, new notifications for that session no longer pop up (no banner, sound, or notification-center entry); notifications still arrive on the list, for other sessions, or when the app is in the background. The "Install DSH plugin" item in the home screen menu no longer shows a stray "new" suffix.
+- **Previous release (v2.29.0)**: the session header shows this Mac's average output speed; with an official account signed in, the same line also shows the account's recharge balance (amount and currency follow the account). The app and the desktop plugin now fully support Simplified Chinese and English — the interface, notifications, exported logs, and error messages switch immediately, the English UI no longer mixes in Chinese and matches the desktop wording, and the in-app "Install DSH plugin" guide shows screenshots in the app's language. Fixed pending-answer and pending-approval notifications being missed while the phone was in the background or reclaimed by iOS: they now arrive within about 10 seconds and open the right session's pending panel.
 - **Previous release (v2.27.1)**: a newly installed Mac now uses the fastest connection mode by default, with no configuration — it takes effect as soon as pairing completes. A second Mac is no longer falsely reported as "the device was revoked / re-pair required", and a Mac already marked before the update recovers after tapping "Re-pair" once.
 - **Previous release (v2.27.0)**: one iPhone can connect to several Macs at once — tap the name at the top to switch, and each Mac keeps its own session-list position and drafts; a server keeps exactly one relay service and new Macs join it directly; if the server's public address changes, expand "Update public address" on the deploy page and confirm once, then rescan on the phone; a dropped Mac is shown as "Disconnected" in place and reconnects automatically.
 - **v2.26.0**: session history no longer gets stuck showing only the latest few messages — when you open a session from a push notification or come back after a long lock, earlier messages are filled back in automatically with a progress bar; submitting an answer after a reconnect no longer fails (approvals too); opening a session right as the phone wakes no longer flashes a "connection not ready" error and instead keeps loading and continues on its own.
