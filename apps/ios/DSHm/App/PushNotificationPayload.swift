@@ -13,6 +13,13 @@ import Foundation
 /// - `xcrun simctl push` fixtures put them at the root.
 /// Decode every shape, otherwise a tapped real-device notification cannot
 /// deep-link.
+///
+/// Host-path pushes (C-4, plugin DD-14/DD-15: `sessionId`/`hostId` at the root,
+/// `aps.category` absent, `eventId` absent) are **normal input** here: they only
+/// carry the deep link, and the pending approval/question panel is rebuilt from
+/// the live session state after opening the session. Never synthesize an
+/// `eventId` from them — a notification action without one fails closed in
+/// `PushActionRouter`.
 struct PushNotificationPayload: Equatable {
     enum Kind: String {
         case approval

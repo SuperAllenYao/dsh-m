@@ -25,7 +25,7 @@ enum WSFrameCodec {
 
         var errorDescription: String? {
             switch self {
-            case .protocolViolation(let reason): return "WebSocket 协议错误: \(reason)"
+            case .protocolViolation(let reason): return L10n.f("WebSocket 协议错误: %@", String(describing: reason))
             }
         }
     }

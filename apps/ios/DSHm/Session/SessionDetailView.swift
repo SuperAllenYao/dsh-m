@@ -189,6 +189,8 @@ struct SessionDetailView: View {
  // DEF-002：锁屏/后台恢复时链路可能没换过 phase（旧 socket 直接可用或已悄悄重连），
  // 详情首帧失败的模型目录也要在这里补一次，否则状态条停在「请选择模型」。
             viewModel.retryModelCatalogIfNeeded(reason: "foreground")
+ // AC-10：回前台补读头部指标（会话流未重发快照时速度也能刷新）。
+            viewModel.refreshHeaderMetrics(reason: "foreground")
         }
         .onReceive(app.$silentPushRefreshVersion.dropFirst()) { _ in
  // M4 §4: refresh the open detail only when the silent push names this
@@ -888,8 +890,9 @@ struct SessionDetailView: View {
 
  // title only — the host · 运行中/空闲 subtitle row below the
  // title was removed by requirement (no small second line in the header).
-            // 多 Mac（AC-13 / DEC-20，稿 #detail）：标题下加一行当前 Mac 名（读 `controller.displayName(for: current)`），
-            // 看得出这个会话属于哪台 Mac；原来的 host / 运行态副标题仍不放回来。
+            // 头部第二行（AC-01～AC-12，稿 v3 §1）：当前 Mac 名 · 输出速度 ·（官方账号时）充值余额。
+            // 只替换这一行的内容：返回/标题/状态图标与头部高度不变；数据段优先保留，
+            // 长 Mac 名尾部截断；无数据时数据段整段不占位（AC-04/DEC-12）。
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.title?.isEmpty == false ? (viewModel.title ?? "") : L10n.t("会话"))
                     .font(.system(size: 17, weight: .semibold))
@@ -898,12 +901,22 @@ struct SessionDetailView: View {
                     .accessibilityIdentifier("session-title")
                     .accessibilityValue(e2eSessionIdValue)
                 if let current = app.macController.current {
-                    Text(app.macController.displayName(for: current))
-                        .font(Theme.Typography.label)
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityIdentifier("detail-mac-name")
+                    HStack(spacing: 0) {
+                        Text(app.macController.displayName(for: current))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .accessibilityIdentifier("detail-mac-name")
+                        if let metrics = viewModel.headerMetricsDetailText {
+                            // 速度/余额优先：长 Mac 名先被压缩，数据段保持可读（S-06）。
+                            Text(" · " + metrics)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                                .accessibilityIdentifier("detail-header-metrics")
+                        }
+                    }
+                    .font(Theme.Typography.label)
+                    .foregroundStyle(Theme.Palette.textTertiary)
                 }
             }
             Spacer(minLength: Theme.Spacing.xs)

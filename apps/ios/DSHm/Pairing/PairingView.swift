@@ -274,11 +274,11 @@ struct PairingView: View {
      return Text(text)
  }
 
- /// 首启提示卡文案（需求 AC-02 原文）。`Localizable.xcstrings` 没有这条 key（本任务禁止新增条目），
- /// `SetupGuideContent` 里也没有同义的 key；`L10n.t` 缺 key 时回落为 key 本身，中文下即设计稿文案。
+ /// 首启提示卡文案（需求 AC-02 原文），整句与加亮片段都走词表（AC-14）。
  private static let guideHintKey = "第一次使用？先在 Mac 上安装 DSH 插件"
- /// 设计稿里加亮加粗的片段（prototype `.hint-link .tx b`）。
- private static let guideHintEmphasis = "安装 DSH 插件"
+ /// 设计稿里加亮加粗的片段（prototype `.hint-link .tx b`）；片段同样按当前语言取，
+ /// 英文下才能在高亮句里命中对应子串（AC-14 / AC-22）。
+ private static var guideHintEmphasis: String { L10n.t("安装 DSH 插件") }
 
  // MARK: - Scanner card
 

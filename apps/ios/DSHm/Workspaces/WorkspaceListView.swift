@@ -92,9 +92,15 @@ struct WorkspaceListView: View {
         chromeList
         .sheet(isPresented: $showSettings) {
             #if DEBUG
-            SettingsView(debugInitialRoute: settingsDebugRoute).environmentObject(app)
+            SettingsView(debugInitialRoute: settingsDebugRoute)
+                .environmentObject(app)
+                .environment(\.locale, app.language.locale ?? Locale.current)
+                .id(app.language)
             #else
-            SettingsView().environmentObject(app)
+            SettingsView()
+                .environmentObject(app)
+                .environment(\.locale, app.language.locale ?? Locale.current)
+                .id(app.language)
             #endif
         }
         // AC-01：首页菜单「DSH 插件安装」打开全屏指引弹层（DD-05：本视图自己的 `@State`）。

@@ -48,9 +48,10 @@ import { DeployEngine } from './engine.js';
 import { loadAssets } from './assets.js';
 import { externalSelfCheck } from './selfcheck.js';
 import { applyPersistedTunnelConfig } from './tunnel-config.js';
+import { normalizeLang, tr } from '../i18n.js';
 
 function parseArgs(argv) {
-  const options = { quiet: false, yes: false, verify: undefined, dataDir: undefined, assetsDir: undefined, input: undefined, jsonout: undefined };
+  const options = { quiet: false, yes: false, verify: undefined, dataDir: undefined, assetsDir: undefined, input: undefined, jsonout: undefined, lang: undefined };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--input') options.input = argv[++i];
@@ -58,6 +59,7 @@ function parseArgs(argv) {
     else if (arg === '--assets-dir') options.assetsDir = argv[++i];
     else if (arg === '--jsonout') options.jsonout = argv[++i];
     else if (arg === '--verify') options.verify = argv[++i];
+    else if (arg === '--lang') options.lang = argv[++i];
     else if (arg === '--yes' || arg === '-y') options.yes = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--update-address') options.updateAddress = true;
@@ -77,6 +79,8 @@ function printHelp() {
       'headless one-click relay deploy (M2b-1)',
       '  node lib/deploy/cli.js --input deploy.json [--dry-run] [--update-address] [--data-dir dir] [--assets-dir dir] [--yes] [--jsonout path]',
       '  node lib/deploy/cli.js --verify <host>:<port>:<pin>',
+      '',
+      '  --lang <zh|en> server-owned log/error language (default: DSHM_DEPLOY_LANG or zh)',
       '',
       'password auth: export DSHM_DEPLOY_SSH_PASSWORD=... (never passed in argv)',
       '',
@@ -100,13 +104,13 @@ function readInput(options) {
   return input;
 }
 
-async function waitForCompletion(engine, deployId, { quiet, yes }) {
+async function waitForCompletion(engine, deployId, { quiet, yes, lang }) {
   let cursor = 0;
   let prompted = false;
   const startedAt = Date.now();
   while (true) {
     if (Date.now() - startedAt > 10 * 60 * 1000) throw new Error('deploy timed out (10 minutes)');
-    const snapshot = engine.status({ deployId, since: cursor });
+    const snapshot = engine.status({ deployId, since: cursor }, lang);
     for (const entry of snapshot.logs ?? []) {
       if (entry.level === 'debug' && quiet) continue;
       process.stderr.write('[' + entry.level + '] ' + entry.text + '\n');
@@ -114,14 +118,14 @@ async function waitForCompletion(engine, deployId, { quiet, yes }) {
     cursor = snapshot.cursor ?? cursor;
     if (snapshot.prompt?.kind === 'host-fingerprint' && prompted === false) {
       prompted = true;
-      process.stderr.write('\n[deploy] 服务器主机指纹: ' + String(snapshot.prompt.fingerprint) + ' (' + String(snapshot.prompt.keyType) + ')\n');
+      process.stderr.write('\n' + tr(lang, '[deploy] 服务器主机指纹: {fingerprint} ({keyType})', { fingerprint: String(snapshot.prompt.fingerprint), keyType: String(snapshot.prompt.keyType) }) + '\n');
       if (yes !== true) {
-        process.stderr.write('[deploy] 需要确认指纹：重新运行时加 --yes 自动确认（或使用桌面 UI 卡片交互）\n');
-        engine.cancel({ deployId });
+        process.stderr.write(tr(lang, '[deploy] 需要确认指纹：重新运行时加 --yes 自动确认（或使用桌面 UI 卡片交互）') + '\n');
+        engine.cancel({ deployId }, lang);
       } else {
-        const result = engine.confirm({ deployId, fingerprint: snapshot.prompt.fingerprint, acceptNew: snapshot.prompt.mismatch === true });
+        const result = engine.confirm({ deployId, fingerprint: snapshot.prompt.fingerprint, acceptNew: snapshot.prompt.mismatch === true }, lang);
         if (result.ok !== true) throw new Error('confirm failed: ' + String(result.message ?? result.error));
-        process.stderr.write('[deploy] 已确认主机指纹\n');
+        process.stderr.write(tr(lang, '[deploy] 已确认主机指纹') + '\n');
       }
     }
     if (snapshot.active !== true) return snapshot;
@@ -131,6 +135,7 @@ async function waitForCompletion(engine, deployId, { quiet, yes }) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const lang = normalizeLang(options.lang ?? process.env.DSHM_DEPLOY_LANG);
   if (options.help === true) {
     printHelp();
     return 0;
@@ -138,7 +143,7 @@ async function main() {
   if (typeof options.verify === 'string') {
     const match = options.verify.match(/^([^:]+):(\d+):([A-Za-z0-9_-]+)$/u);
     if (match === null) throw new Error('--verify expects host:port:pin');
-    const check = await externalSelfCheck({ host: match[1], port: Number(match[2]), pin: match[3], timeoutMs: 10_000 });
+    const check = await externalSelfCheck({ host: match[1], port: Number(match[2]), pin: match[3], timeoutMs: 10_000, lang });
     const output = JSON.stringify({ ok: check.ok === true, pin: check.pin, health: check.health, error: check.error?.toJSON?.() ?? check.error }, null, 2);
     if (typeof options.jsonout === 'string') writeFileSync(options.jsonout, output + '\n', { mode: 0o600 });
     else process.stdout.write(output + '\n');
@@ -155,13 +160,13 @@ async function main() {
     },
   });
   const input = readInput(options);
-  const start = engine.start(input);
+  const start = engine.start(input, lang);
   if (start.ok !== true) {
     process.stderr.write('deploy start failed: ' + String(start.message ?? start.error) + '\n');
     return 1;
   }
   const deployId = start.data.deployId;
-  const snapshot = await waitForCompletion(engine, deployId, { quiet: options.quiet, yes: options.yes });
+  const snapshot = await waitForCompletion(engine, deployId, { quiet: options.quiet, yes: options.yes, lang });
   const persistedTunnel = applyPersistedTunnelConfig({}, { dataDir });
   const output = {
     ok: snapshot.state === 'done',

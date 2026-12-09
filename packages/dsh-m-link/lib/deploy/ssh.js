@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { CODES, DeployError, toDeployError } from './errors.js';
+import { DEFAULT_LANG, tr } from '../i18n.js';
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const CONNECT_TIMEOUT_SEC = 10;
@@ -341,22 +342,24 @@ export class SshTransport {
  * knownHostsFile: string,
  * runner?: ReturnType<typeof createProcessRunner>,
  * bins?: {ssh?: string, scp?: string, keyscan?: string},
+ * lang?: unknown,
  * log?: (level: 'info'|'warn'|'error', text: string) => void,
  * masker?: {mask: (text: string) => string},
  * logger?: {add: (value: unknown) => unknown},
  * }} options
  */
   constructor(options) {
-    if (typeof options?.host !== 'string' || options.host.length === 0) throw new DeployError(CODES.inputInvalid, '服务器地址为空');
+    if (typeof options?.host !== 'string' || options.host.length === 0) throw new DeployError(CODES.inputInvalid, tr(options?.lang, '服务器地址为空'));
+    this.lang = options.lang ?? DEFAULT_LANG;
     this.host = options.host;
     this.port = Number.isInteger(options.port) && options.port > 0 && options.port < 65536 ? options.port : 22;
     this.user = typeof options.user === 'string' && options.user.length > 0 ? options.user : 'root';
     this.auth = options.auth === 'password' ? 'password' : 'key';
     if (this.auth === 'password' && (typeof options.password !== 'string' || options.password.length === 0)) {
-      throw new DeployError(CODES.inputInvalid, '认证方式为密码，但密码为空');
+      throw new DeployError(CODES.inputInvalid, tr(this.lang, '认证方式为密码，但密码为空'));
     }
     if (this.auth === 'key' && (typeof options.privateKey !== 'string' || options.privateKey.trim().length === 0)) {
-      throw new DeployError(CODES.inputInvalid, '认证方式为私钥文件，但私钥内容为空');
+      throw new DeployError(CODES.inputInvalid, tr(this.lang, '认证方式为私钥文件，但私钥内容为空'));
     }
     this.password = this.auth === 'password' ? options.password : undefined;
     this._privateKey = this.auth === 'key' ? options.privateKey : undefined;
@@ -451,14 +454,14 @@ export class SshTransport {
     const result = await this.runner.run({ command: this.bins.keyscan, args, timeoutMs: 15_000 });
     if (result.code !== 0 && result.stdout.trim().length === 0) {
       const detail = this.masker.mask((result.stderr ?? '').trim()).slice(0, 400);
-      throw new DeployError(CODES.sshUnreachable, '无法读取服务器主机指纹（ssh-keyscan 失败）', {
-        hint: '确认服务器地址、SSH 端口正确且网络可达；主机指纹扫描使用 22/自定义端口的 TCP 探测。',
+      throw new DeployError(CODES.sshUnreachable, tr(this.lang, '无法读取服务器主机指纹（ssh-keyscan 失败）'), {
+        hint: tr(this.lang, '确认服务器地址、SSH 端口正确且网络可达；主机指纹扫描使用 22/自定义端口的 TCP 探测。'),
         detail: detail || 'ssh-keyscan exit ' + String(result.code),
       });
     }
     const candidates = parseKeyscanOutput(result.stdout);
     if (candidates.length === 0) {
-      throw new DeployError(CODES.sshUnreachable, '服务器没有返回可用的 SSH 主机公钥', { detail: this.masker.mask((result.stderr ?? '').trim()).slice(0, 400) });
+      throw new DeployError(CODES.sshUnreachable, tr(this.lang, '服务器没有返回可用的 SSH 主机公钥'), { detail: this.masker.mask((result.stderr ?? '').trim()).slice(0, 400) });
     }
     const knownHostsText = this.readKnownHosts();
     const hostPart = knownHostsHostPart(this.host, this.port);
@@ -483,9 +486,9 @@ export class SshTransport {
     const text = this.readKnownHosts();
     const classification = classifyHostKey({ knownHostsText: text, hostPart: candidate.hostPart ?? knownHostsHostPart(this.host, this.port), candidates: [candidate] });
     if (classification.status === 'mismatch' && options.acceptNew !== true) {
-      throw new DeployError(CODES.sshHostKeyMismatch, '服务器主机指纹与上次部署记录不一致（可能存在中间人，或服务器重装/换钥）', {
-        hint: '如确认服务器重装过，请在高级选项里选择「信任新指纹」后重试。',
-        detail: '旧指纹: ' + String(classification.knownFingerprints?.join(', ')) + ' / 新指纹: ' + String(candidate.fingerprint),
+      throw new DeployError(CODES.sshHostKeyMismatch, tr(this.lang, '服务器主机指纹与上次部署记录不一致（可能存在中间人，或服务器重装/换钥）'), {
+        hint: tr(this.lang, '如确认服务器重装过，请在高级选项里选择「信任新指纹」后重试。'),
+        detail: tr(this.lang, '旧指纹: {known} / 新指纹: {candidate}', { known: String(classification.knownFingerprints?.join(', ')), candidate: String(candidate.fingerprint) }),
       });
     }
     const hostPart = candidate.hostPart ?? knownHostsHostPart(this.host, this.port);
@@ -565,7 +568,7 @@ export class SshTransport {
       }
     }
     if (result.timedOut === true) {
-      throw new DeployError(CODES.sshUnreachable, 'SSH 命令超时（' + String(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) + 'ms）', { hint: '检查服务器负载与网络；必要时重试部署。', detail: label });
+      throw new DeployError(CODES.sshUnreachable, tr(this.lang, 'SSH 命令超时（{timeout}ms）', { timeout: String(options.timeoutMs ?? DEFAULT_TIMEOUT_MS) }), { hint: tr(this.lang, '检查服务器负载与网络；必要时重试部署。'), detail: label });
     }
     if (result.code !== 0 && options.allowFailure !== true) {
       throw this.classifyFailure(result, label);
@@ -579,30 +582,30 @@ export class SshTransport {
     const text = stderr.toLowerCase();
     const detail = this.masker.mask(stderr.trim()).slice(0, 800);
     if (text.includes('host key verification failed') || text.includes('remote host identification has changed')) {
-      return new DeployError(CODES.sshHostKeyMismatch, 'SSH 主机指纹校验失败', {
-        hint: '服务器指纹与记录不一致。如确认服务器重装过，请在高级选项信任新指纹后重试。',
+      return new DeployError(CODES.sshHostKeyMismatch, tr(this.lang, 'SSH 主机指纹校验失败'), {
+        hint: tr(this.lang, '服务器指纹与记录不一致。如确认服务器重装过，请在高级选项信任新指纹后重试。'),
         detail,
       });
     }
     if (text.includes('permission denied') || text.includes('no supported authentication methods')) {
-      return new DeployError(CODES.sshAuthFailed, 'SSH 认证失败（用户名 / 私钥 / 密码不正确）', {
-        hint: '确认登录用户与认证方式；密码认证需要服务器允许 PasswordAuthentication。',
+      return new DeployError(CODES.sshAuthFailed, tr(this.lang, 'SSH 认证失败（用户名 / 私钥 / 密码不正确）'), {
+        hint: tr(this.lang, '确认登录用户与认证方式；密码认证需要服务器允许 PasswordAuthentication。'),
         detail,
       });
     }
     if (text.includes('connection refused') || text.includes('connection timed out') || text.includes('operation timed out') || text.includes('no route to host') || text.includes('could not resolve hostname') || text.includes('network is unreachable')) {
-      return new DeployError(CODES.sshUnreachable, '无法连接到服务器 SSH 端口', {
-        hint: '确认服务器地址、SSH 端口（默认 22）正确，且服务器安全组/防火墙放行该端口。',
+      return new DeployError(CODES.sshUnreachable, tr(this.lang, '无法连接到服务器 SSH 端口'), {
+        hint: tr(this.lang, '确认服务器地址、SSH 端口（默认 22）正确，且服务器安全组/防火墙放行该端口。'),
         detail,
       });
     }
     if (text.includes('sudo: a password is required') || text.includes('no tty present')) {
-      return new DeployError(CODES.hostNoSudo, '当前用户无法免密 sudo，且引擎没有可用的提权方式', {
-        hint: '请使用 root 用户，或给该用户配置 sudo 免密（NOPASSWD）。',
+      return new DeployError(CODES.hostNoSudo, tr(this.lang, '当前用户无法免密 sudo，且引擎没有可用的提权方式'), {
+        hint: tr(this.lang, '请使用 root 用户，或给该用户配置 sudo 免密（NOPASSWD）。'),
         detail,
       });
     }
-    return new DeployError(CODES.sshCommandFailed, '服务器命令执行失败（退出码 ' + String(result.code) + '）', { detail: detail || label });
+    return new DeployError(CODES.sshCommandFailed, tr(this.lang, '服务器命令执行失败（退出码 {code}）', { code: String(result.code) }), { detail: detail || label });
   }
 
  /**
@@ -692,10 +695,10 @@ export function makeDeployWorkDir(baseDir, id) {
 }
 
 /** Map a raw error from spawn-level failures (e.g. ssh binary missing). */
-export function mapTransportBootstrapError(error) {
+export function mapTransportBootstrapError(error, lang = DEFAULT_LANG) {
   const normalized = toDeployError(error);
   if (normalized.code === 'ENOENT' || String(normalized.cause?.code ?? '') === 'ENOENT') {
-    return new DeployError(CODES.hostMissingTools, '本机找不到 ssh / scp 可执行文件', { hint: 'macOS 自带 OpenSSH；检查 PATH 是否被裁剪后重试。' });
+    return new DeployError(CODES.hostMissingTools, tr(lang, '本机找不到 ssh / scp 可执行文件'), { hint: tr(lang, 'macOS 自带 OpenSSH；检查 PATH 是否被裁剪后重试。') });
   }
   return normalized;
 }

@@ -48,19 +48,34 @@ final class PushManager: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
 
+    /// Language carried by the last token report (DD-11/C-2). Kept so a language
+    /// switch re-reports exactly once and unrelated defaults writes do not.
+    private var lastReportedLanguage: String?
+
     init() {
         NotificationCenter.default.publisher(for: .dshmPushTokenReceived)
             .receive(on: RunLoop.main)
             .sink { [weak self] notification in
                 guard let self else { return }
                 if let hex = notification.object as? String, !hex.isEmpty {
-                    self.deviceTokenHex = hex
+                    self.reportToken(hex)
                     self.status = .registered
-                    self.onToken?(hex)
                 } else {
                     let reason = notification.userInfo?["error"] as? String ?? "registration failed"
                     self.status = .failed(reason)
                 }
+            }
+            .store(in: &cancellables)
+        // AC-17 / DD-11: notification copy follows the in-app language, so the
+        // plugin needs the language next to the token. Re-report once when it
+        // actually changed; no re-registration for other defaults writes and no
+        // oscillation (the compare runs against the last reported value).
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.deviceTokenHex != nil else { return }
+                guard DSHMServerLanguage.current != self.lastReportedLanguage else { return }
+                self.reRegister()
             }
             .store(in: &cancellables)
     }
@@ -71,8 +86,7 @@ final class PushManager: ObservableObject {
  // real POST /devices/push-token path (APNs delivery itself needs a device).
         if let fake = ProcessInfo.processInfo.environment["DSHM_FAKE_APNS_TOKEN"],
            fake.count >= 64, fake.allSatisfy({ $0.isHexDigit }) {
-            deviceTokenHex = fake
-            onToken?(fake)
+            reportToken(fake)
             return
         }
         #if targetEnvironment(simulator)
@@ -129,9 +143,17 @@ final class PushManager: ObservableObject {
         }
     }
 
- /// Re-send the last token to the link plugin (e.g. after reconnect/pairing).
+ /// Re-send the last token to the link plugin (e.g. after reconnect/pairing
+ /// or after the in-app language changed, DD-11).
     func reRegister() {
         guard let deviceTokenHex else { return }
-        onToken?(deviceTokenHex)
+        reportToken(deviceTokenHex)
+    }
+
+    /// Report the token together with the current server language (C-1).
+    private func reportToken(_ hex: String) {
+        deviceTokenHex = hex
+        lastReportedLanguage = DSHMServerLanguage.current
+        onToken?(hex)
     }
 }

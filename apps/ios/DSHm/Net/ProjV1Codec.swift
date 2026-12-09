@@ -62,47 +62,47 @@ extension ProjV1FrameHeader {
         do {
             value = try JSONDecoder().decode(JSONValue.self, from: data)
         } catch {
-            throw ProjV1Codec.violation("header 不是合法 JSON")
+            throw ProjV1Codec.violation(L10n.t("header 不是合法 JSON"))
         }
         guard let object = value.objectValue else {
-            throw ProjV1Codec.violation("header 不是 JSON 对象")
+            throw ProjV1Codec.violation(L10n.t("header 不是 JSON 对象"))
         }
         guard let fmt = object["fmt"]?.stringValue else {
-            throw ProjV1Codec.violation("header.fmt 缺失")
+            throw ProjV1Codec.violation(L10n.t("header.fmt 缺失"))
         }
         guard fmt == ProjV1Wire.headerFormat else {
-            throw ProjV1Codec.violation("header.fmt=\(fmt) 不受支持（需要 \(ProjV1Wire.headerFormat)）")
+            throw ProjV1Codec.violation(L10n.f("header.fmt=%@ 不受支持（需要 %@）", String(describing: fmt), String(describing: ProjV1Wire.headerFormat)))
         }
         guard let v = object["v"]?.int else {
-            throw ProjV1Codec.violation("header.v 缺失")
+            throw ProjV1Codec.violation(L10n.t("header.v 缺失"))
         }
         guard v == ProjV1Wire.protocolVersion else {
-            throw ProjV1Codec.violation("header.v=\(v) 不受支持（需要 \(ProjV1Wire.protocolVersion)）")
+            throw ProjV1Codec.violation(L10n.f("header.v=%@ 不受支持（需要 %@）", String(describing: v), String(describing: ProjV1Wire.protocolVersion)))
         }
         guard let rpcId = object["rpcId"]?.stringValue, !rpcId.isEmpty else {
-            throw ProjV1Codec.violation("header.rpcId 缺失")
+            throw ProjV1Codec.violation(L10n.t("header.rpcId 缺失"))
         }
         guard rpcId.utf8.count <= P1ProtocolLimits.maxRPCIdLength else {
-            throw ProjV1Codec.violation("header.rpcId 过长")
+            throw ProjV1Codec.violation(L10n.t("header.rpcId 过长"))
         }
         guard let f = object["f"]?.int, f >= 0 else {
-            throw ProjV1Codec.violation("header.f 缺失或非法")
+            throw ProjV1Codec.violation(L10n.t("header.f 缺失或非法"))
         }
         if f == 0 {
             guard let frames = object["frames"]?.int, frames >= 0 else {
-                throw ProjV1Codec.violation("首帧 header.frames 缺失或非法")
+                throw ProjV1Codec.violation(L10n.t("首帧 header.frames 缺失或非法"))
             }
             guard let records = object["records"]?.int, records >= 0 else {
-                throw ProjV1Codec.violation("首帧 header.records 缺失或非法")
+                throw ProjV1Codec.violation(L10n.t("首帧 header.records 缺失或非法"))
             }
             guard let hasMore = object["hasMore"]?.boolValue else {
-                throw ProjV1Codec.violation("首帧 header.hasMore 缺失或非法")
+                throw ProjV1Codec.violation(L10n.t("首帧 header.hasMore 缺失或非法"))
             }
             guard let batch = object["batch"]?.int, batch >= 1 else {
-                throw ProjV1Codec.violation("首帧 header.batch 缺失或非法")
+                throw ProjV1Codec.violation(L10n.t("首帧 header.batch 缺失或非法"))
             }
             guard frames > 0 || records == 0 else {
-                throw ProjV1Codec.violation("header.frames=0 但 records=\(records)")
+                throw ProjV1Codec.violation(L10n.f("header.frames=0 但 records=%@", String(describing: records)))
             }
             return ProjV1FrameHeader(
                 fmt: fmt,
@@ -118,11 +118,11 @@ extension ProjV1FrameHeader {
  // 后续帧：只校验出现的可选字段的自洽性（frames 若带必须覆盖 f）。
         let frames = object["frames"]?.int
         if let frames, frames <= f {
-            throw ProjV1Codec.violation("header.frames=\(frames) 小于等于 f=\(f)")
+            throw ProjV1Codec.violation(L10n.f("header.frames=%@ 小于等于 f=%@", String(describing: frames), String(describing: f)))
         }
         let records = object["records"]?.int
         if let records, records < 0 {
-            throw ProjV1Codec.violation("header.records 非法")
+            throw ProjV1Codec.violation(L10n.t("header.records 非法"))
         }
         return ProjV1FrameHeader(
             fmt: fmt,
@@ -166,46 +166,46 @@ enum ProjV1Codec {
  /// gzip 失败 / payload 尾随字节 / 行形状非法。
     static func decodeFrame(_ data: Data) throws -> ProjV1Frame {
         guard let version = data.first else {
-            throw violation("空帧")
+            throw violation(L10n.t("空帧"))
         }
         guard version == ProjV1Wire.version else {
-            throw violation("线版本不支持: \(version)")
+            throw violation(L10n.f("线版本不支持: %@", String(describing: version)))
         }
         guard data.count >= 9 else {
-            throw violation("帧头截断（\(data.count)B）")
+            throw violation(L10n.f("帧头截断（%@B）", String(describing: data.count)))
         }
         let headerLength = Int(readUInt32LE(data, at: 1))
         guard headerLength <= ProjV1Wire.maxHeaderBytes else {
-            throw violation("header 过大（\(headerLength)B）")
+            throw violation(L10n.f("header 过大（%@B）", String(describing: headerLength)))
         }
         let headerStart = 5
         let headerEnd = headerStart + headerLength
         guard headerEnd + 4 <= data.count else {
-            throw violation("header 截断（\(headerLength)B）")
+            throw violation(L10n.f("header 截断（%@B）", String(describing: headerLength)))
         }
         let headerRange = (data.startIndex + headerStart)..<(data.startIndex + headerEnd)
         let header = try ProjV1FrameHeader.decode(json: data.subdata(in: headerRange))
         let chunkLength = Int(readUInt32LE(data, at: headerEnd))
         let chunkStart = headerEnd + 4
         guard chunkStart + chunkLength == data.count else {
-            throw violation("chunk 长度与帧长不符（chunk=\(chunkLength)B, 剩余=\(data.count - chunkStart)B）")
+            throw violation(L10n.f("chunk 长度与帧长不符（chunk=%@B, 剩余=%@B）", String(describing: chunkLength), String(describing: data.count - chunkStart)))
         }
         if chunkLength == 0 {
  // 只允许「0 记录页」的 header-only 帧（契约 §4）。
             guard header.frames == 0 else {
-                throw violation("chunk 为空但 header.frames=\(header.frames.map(String.init) ?? "-")")
+                throw violation(L10n.f("chunk 为空但 header.frames=%@", String(describing: header.frames.map(String.init) ?? "-")))
             }
             return ProjV1Frame(header: header, rows: [], wireBytes: data.count)
         }
         guard (header.frames ?? 1) > 0 else {
-            throw violation("header.frames=0 却带 chunk")
+            throw violation(L10n.t("header.frames=0 却带 chunk"))
         }
         let chunk = data.subdata(in: (data.startIndex + chunkStart)..<data.endIndex)
         let payload: Data
         do {
             payload = try HTTPCompression.gunzip(chunk)
         } catch {
-            throw violation("帧 gunzip 失败: \(error.localizedDescription)")
+            throw violation(L10n.f("帧 gunzip 失败: %@", String(describing: error.localizedDescription)))
         }
         let rows = try decodeRows(payload)
         return ProjV1Frame(header: header, rows: rows, wireBytes: data.count)
@@ -216,10 +216,10 @@ enum ProjV1Codec {
         var reader = ByteReader(data: payload)
         let value = try decodeValue(&reader, depth: 0)
         guard reader.remaining == 0 else {
-            throw violation("payload 尾随字节 \(reader.remaining)B")
+            throw violation(L10n.f("payload 尾随字节 %@B", String(describing: reader.remaining)))
         }
         guard case .array(let rows) = value else {
-            throw violation("payload 不是行数组")
+            throw violation(L10n.t("payload 不是行数组"))
         }
         for row in rows {
             try validateRow(row)
@@ -232,17 +232,17 @@ enum ProjV1Codec {
  /// 投影行形状校验（契约 §2.1：`s`/`y` 必带，`t` 可选）。
     static func validateRow(_ row: JSONValue) throws {
         guard let object = row.objectValue else {
-            throw violation("行不是对象")
+            throw violation(L10n.t("行不是对象"))
         }
         guard let seq = object["s"]?.int, seq >= 0 else {
-            throw violation("行缺少合法的 s")
+            throw violation(L10n.t("行缺少合法的 s"))
         }
         guard let type = object["y"]?.stringValue, !type.isEmpty else {
-            throw violation("行缺少 y")
+            throw violation(L10n.t("行缺少 y"))
         }
         if let t = object["t"] {
             guard t.intValue != nil else {
-                throw violation("行 t 不是整数（s=\(seq)）")
+                throw violation(L10n.f("行 t 不是整数（s=%@）", String(describing: seq)))
             }
         }
     }
@@ -250,7 +250,7 @@ enum ProjV1Codec {
  /// tag 0…7 自描述值解码（契约 §3）。
     static func decodeValue(_ reader: inout ByteReader, depth: Int = 0) throws -> JSONValue {
         guard depth <= 64 else {
-            throw violation("嵌套过深")
+            throw violation(L10n.t("嵌套过深"))
         }
         let tag = try reader.readUInt8()
         switch tag {
@@ -268,23 +268,23 @@ enum ProjV1Codec {
             let bits = try reader.readUInt64LE()
             let value = Double(bitPattern: bits)
             guard value.isFinite else {
-                throw violation("f64 不是有限数")
+                throw violation(L10n.t("f64 不是有限数"))
             }
             return .double(value)
         case 0x05:
             let length = try reader.readUvarint()
             guard length <= UInt64(reader.remaining) else {
-                throw violation("字符串长度越界")
+                throw violation(L10n.t("字符串长度越界"))
             }
             let bytes = try reader.readBytes(Int(length))
             guard let text = String(data: bytes, encoding: .utf8) else {
-                throw violation("字符串不是合法 UTF-8")
+                throw violation(L10n.t("字符串不是合法 UTF-8"))
             }
             return .string(text)
         case 0x06:
             let count = try reader.readUvarint()
             guard count <= UInt64(reader.remaining) else {
-                throw violation("数组长度越界")
+                throw violation(L10n.t("数组长度越界"))
             }
             var values: [JSONValue] = []
             values.reserveCapacity(Int(count))
@@ -295,27 +295,27 @@ enum ProjV1Codec {
         case 0x07:
             let count = try reader.readUvarint()
             guard count <= UInt64(reader.remaining) else {
-                throw violation("对象键数越界")
+                throw violation(L10n.t("对象键数越界"))
             }
             var object: [String: JSONValue] = [:]
             object.reserveCapacity(Int(count))
             for _ in 0..<Int(count) {
                 let keyLength = try reader.readUvarint()
                 guard keyLength <= UInt64(reader.remaining) else {
-                    throw violation("对象键长度越界")
+                    throw violation(L10n.t("对象键长度越界"))
                 }
                 let keyBytes = try reader.readBytes(Int(keyLength))
                 guard let key = String(data: keyBytes, encoding: .utf8) else {
-                    throw violation("对象键不是合法 UTF-8")
+                    throw violation(L10n.t("对象键不是合法 UTF-8"))
                 }
                 guard object[key] == nil else {
-                    throw violation("对象键重复: \(key)")
+                    throw violation(L10n.f("对象键重复: %@", String(describing: key)))
                 }
                 object[key] = try decodeValue(&reader, depth: depth + 1)
             }
             return .object(object)
         default:
-            throw violation("未知 tag \(tag)")
+            throw violation(L10n.f("未知 tag %@", String(describing: tag)))
         }
     }
 
@@ -335,7 +335,7 @@ enum ProjV1Codec {
 
         mutating func readUInt8() throws -> UInt8 {
             guard index < data.endIndex else {
-                throw ProjV1Codec.violation("字节流截断")
+                throw ProjV1Codec.violation(L10n.t("字节流截断"))
             }
             let byte = data[index]
             index = data.index(after: index)
@@ -344,7 +344,7 @@ enum ProjV1Codec {
 
         mutating func readBytes(_ count: Int) throws -> Data {
             guard count >= 0, count <= remaining else {
-                throw ProjV1Codec.violation("字节流截断（需要 \(count)B，剩 \(remaining)B）")
+                throw ProjV1Codec.violation(L10n.f("字节流截断（需要 %@B，剩 %@B）", String(describing: count), String(describing: remaining)))
             }
             let end = data.index(index, offsetBy: count)
             let slice = data[index..<end]
@@ -360,17 +360,17 @@ enum ProjV1Codec {
                 let byte = try readUInt8()
                 let chunk = UInt64(byte & 0x7f)
                 if shift >= 64 {
-                    throw ProjV1Codec.violation("varint 过长")
+                    throw ProjV1Codec.violation(L10n.t("varint 过长"))
                 }
                 let shifted = chunk << shift
                 if (shifted >> shift) != chunk {
-                    throw ProjV1Codec.violation("varint 溢出")
+                    throw ProjV1Codec.violation(L10n.t("varint 溢出"))
                 }
                 result |= shifted
                 if (byte & 0x80) == 0 { return result }
                 shift += 7
             }
-            throw ProjV1Codec.violation("varint 过长")
+            throw ProjV1Codec.violation(L10n.t("varint 过长"))
         }
 
  /// 8 字节 IEEE754 little-endian（契约 §3 tag 4）。
@@ -405,13 +405,13 @@ enum ProjV1RowMapping {
  /// 行里可能带 lazy-fetch 标记 `tr`，它随 data 保留（契约 §7）。
     static func event(from row: JSONValue) throws -> SessionEvent {
         guard let object = row.objectValue else {
-            throw ProjV1Codec.violation("行不是对象")
+            throw ProjV1Codec.violation(L10n.t("行不是对象"))
         }
         guard let seq = object["s"]?.int, seq >= 0 else {
-            throw ProjV1Codec.violation("行缺少合法的 s")
+            throw ProjV1Codec.violation(L10n.t("行缺少合法的 s"))
         }
         guard let type = object["y"]?.stringValue, !type.isEmpty else {
-            throw ProjV1Codec.violation("行缺少 y")
+            throw ProjV1Codec.violation(L10n.t("行缺少 y"))
         }
         let time = object["t"]?.intValue
         var data: [String: JSONValue] = [:]

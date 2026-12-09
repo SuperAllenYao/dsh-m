@@ -184,11 +184,11 @@ struct SetupGuideView: View {
         return Theme.Palette.textTertiary
     }
 
-    /// 进度条标签：英文取稿里的短词（Install / Connect / Relay (optional)），
-    /// 与 `SetupGuideContent.stepTitles` 的英文列、String Catalog 的 en 值三处一致，
-    /// 因此统一经 `L10n` 取值（AC-12）。
+    /// 进度条标签：英文取 String Catalog 的 en 值（Install / Connect /
+    /// Relay (optional)），中文取源语言；两种语言都经 `L10n` 从同一词表取值
+    /// （AC-14），这里不再硬编码英文旁路。
     private func stepTitle(for item: SetupGuideStep) -> String {
-        L10n.t(SetupGuideContent.stepTitles[item.rawValue - 1].0)
+        L10n.t(SetupGuideContent.stepTitles[item.rawValue - 1])
     }
 
     /// 进度条交互（DD-07/AC-15）：只允许点回已完成步骤，点未完成段无动作。
@@ -481,7 +481,7 @@ struct SetupGuideView: View {
 
     private func screenshotBlock(asset: String, caption: String) -> some View {
         VStack(spacing: Theme.Spacing.xs) {
-            Image(asset)
+            Image(Self.localizedScreenshotAsset(asset))
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity)
@@ -502,6 +502,14 @@ struct SetupGuideView: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityHidden(true)
         }
+    }
+
+    /// 截图资源按 App 语言选择（DD-09）：中文沿用现有资源名，英文用 `En`
+    /// 后缀。英文资源尚未随包发布时回退中文资源，保证指引不留白、不崩溃。
+    private static func localizedScreenshotAsset(_ asset: String) -> String {
+        guard L10n.effectiveLanguage == .english else { return asset }
+        let englishAsset = asset + "En"
+        return UIImage(named: englishAsset) == nil ? asset : englishAsset
     }
 
     private static func screenshotIndex(of asset: String) -> Int {

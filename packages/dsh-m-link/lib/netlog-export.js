@@ -20,6 +20,8 @@ import { arch as osArch, platform as osPlatform, release as osRelease } from 'no
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 
+import { normalizeLang, t } from './i18n.js';
+
 /** Audit segments written by audit.js, newest first (5 MB × 2 rotation). */
 export const AUDIT_FILES = ['audit.log', 'audit.log.1'];
 
@@ -54,7 +56,11 @@ export function auditFilesStatus(dir) {
  * Build the export zip. Callers map "no audit segment" to `netlog/empty`
  * before calling; this function throws when there is nothing to export.
  *
- * @param {{dir: string, status?: {
+ * `lang` (C-3 `x-dshm-lang`; missing/invalid -> `zh`) localizes the human
+ * `summary.txt` labels only (AC-18): device/host/event names stay verbatim and
+ * `metadata.json` keys are stable English identifiers.
+ *
+ * @param {{dir: string, lang?: string, status?: {
  *   pluginVersion?: string,
  *   hostId?: string,
  *   hostName?: string,
@@ -62,7 +68,7 @@ export function auditFilesStatus(dir) {
  * }, now?: number}} options
  * @returns {{name: string, bytesBase64: string, bytes: number}}
  */
-export function buildNetlogZip({ dir, status = {}, now = Date.now() }) {
+export function buildNetlogZip({ dir, lang = 'zh', status = {}, now = Date.now() }) {
   const segments = readSegments(dir);
   if (segments.length === 0) throw new Error('netlog/empty');
 
@@ -82,7 +88,7 @@ export function buildNetlogZip({ dir, status = {}, now = Date.now() }) {
   }
 
   const metadata = buildMetadata({ status, segments, now });
-  const summary = buildSummary({ status, segments, parsed, now });
+  const summary = buildSummary({ status, segments, parsed, now, lang });
 
   const entries = segments.map((segment) => ({ name: segment.name, data: segment.buffer }));
   entries.push({ name: 'metadata.json', data: Buffer.from(JSON.stringify(metadata, null, 2) + '\n', 'utf8') });
@@ -142,25 +148,32 @@ function buildMetadata({ status, segments, now }) {
   return metadata;
 }
 
-function buildSummary({ status, segments, parsed, now }) {
+function buildSummary({ status, segments, parsed, now, lang = 'zh' }) {
+  const language = normalizeLang(lang);
   const devices = status.devices ?? {};
   const list = Array.isArray(devices.list) ? devices.list : [];
   const total = Number.isInteger(devices.total) ? devices.total : list.length;
   const active = Number.isInteger(devices.active) ? devices.active : list.filter((device) => device?.revoked !== true).length;
 
   const lines = [];
-  lines.push('DSH-m 网络连接日志导出（Mac 插件）');
-  lines.push('生成时间: ' + new Date(now).toISOString());
-  lines.push('插件版本: ' + String(status.pluginVersion ?? '—'));
-  lines.push('Node: ' + process.version);
-  lines.push('系统: ' + osPlatform() + ' ' + osRelease() + ' (' + osArch() + ')');
-  if (typeof status.hostName === 'string' && status.hostName.length > 0) lines.push('主机名: ' + status.hostName);
-  if (typeof status.hostId === 'string' && status.hostId.length > 0) lines.push('主机 ID: ' + status.hostId);
+  lines.push(t(language, 'netlog.title'));
+  lines.push(t(language, 'netlog.generatedAt', { time: new Date(now).toISOString() }));
+  lines.push(t(language, 'netlog.pluginVersion', { version: String(status.pluginVersion ?? '—') }));
+  lines.push(t(language, 'netlog.node', { version: process.version }));
+  lines.push(t(language, 'netlog.system', { platform: osPlatform(), release: osRelease(), arch: osArch() }));
+  if (typeof status.hostName === 'string' && status.hostName.length > 0) {
+    lines.push(t(language, 'netlog.hostName', { name: status.hostName }));
+  }
+  if (typeof status.hostId === 'string' && status.hostId.length > 0) {
+    lines.push(t(language, 'netlog.hostId', { id: status.hostId }));
+  }
   lines.push('');
-  lines.push('审计文件:');
-  for (const segment of segments) lines.push('- ' + segment.name + ': ' + segment.bytes + ' 字节, ' + segment.events + ' 事件');
+  lines.push(t(language, 'netlog.auditFiles'));
+  for (const segment of segments) {
+    lines.push(t(language, 'netlog.auditFile', { name: segment.name, bytes: segment.bytes, events: segment.events }));
+  }
   lines.push('');
-  lines.push('设备: 总数 ' + total + '，活跃 ' + active);
+  lines.push(t(language, 'netlog.devices', { total, active }));
   lines.push('');
 
   const counts = new Map();
@@ -171,18 +184,18 @@ function buildSummary({ status, segments, parsed, now }) {
   const top = [...counts.entries()]
     .sort((left, right) => (right[1] - left[1]) || left[0].localeCompare(right[0]))
     .slice(0, SUMMARY_TOP_EVENTS);
-  lines.push('事件计数 Top:');
+  lines.push(t(language, 'netlog.topEvents'));
   if (top.length === 0) {
-    lines.push('- （无可解析事件）');
+    lines.push(t(language, 'netlog.noEvents'));
   } else {
     for (const [event, count] of top) lines.push('- ' + event + ': ' + count);
   }
   lines.push('');
 
-  lines.push('最近 ' + SUMMARY_RECENT_EVENTS + ' 条（ts / event / traceId）:');
+  lines.push(t(language, 'netlog.recent', { count: SUMMARY_RECENT_EVENTS }));
   const recent = parsed.slice(-SUMMARY_RECENT_EVENTS);
   if (recent.length === 0) {
-    lines.push('- （无可解析事件）');
+    lines.push(t(language, 'netlog.noEvents'));
   } else {
     for (const entry of recent) {
       const parts = [String(entry.ts ?? '—'), String(entry.event ?? '—')];
@@ -191,8 +204,8 @@ function buildSummary({ status, segments, parsed, now }) {
     }
   }
   lines.push('');
-  lines.push('隐私说明: 仅本机生成、不上传；不含会话正文、token、nonce、签名或 cookie。');
-  lines.push('本文件用于协助排查两端连接问题；跨端对账请按同一 traceId 匹配手机日志。');
+  lines.push(t(language, 'netlog.privacy1'));
+  lines.push(t(language, 'netlog.privacy2'));
   return lines.join('\n') + '\n';
 }
 

@@ -16,6 +16,8 @@
  * audit.tail, apns.info, apns.test.
  */
 
+import { normalizeLang, SERVER_LANG_HEADER } from './i18n.js';
+
 export const ADMIN_PATH = '/api/dsh-m-link/admin';
 
 /**
@@ -44,7 +46,10 @@ export function registerAdminRoute({ ctx, server, log = () => {} }) {
         return Response.json({ ok: false, error: 'admin/bad-request' }, { status: 400 });
       }
       try {
-        const result = await server.handleAdminAction(body);
+        // Server-owned text follows the desktop panel language (C-3); a client
+        // that does not send the header gets the `zh` default (DD-12/DD-17).
+        const lang = normalizeLang(request.headers.get(SERVER_LANG_HEADER));
+        const result = await server.handleAdminAction(body, { lang });
         return Response.json(result, { headers: { 'cache-control': 'no-store' } });
       } catch (error) {
         log('admin action ' + String(body?.action) + ' failed: ' + String(error?.message ?? error));

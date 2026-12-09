@@ -56,13 +56,14 @@ enum SetupGuideContent {
     static let headerTitleKey = "DSH 插件安装"
     static let headerSubtitleKey = "约 5 分钟 · 3 步"
 
-    /// Stepper labels: (Chinese localization key, English label). The English
-    /// label is the prototype's short `data-en` wording so it fits the narrow
-    /// three-column stepper (DD-17).
-    static let stepTitles: [(String, String)] = [
-        ("安装插件", "Install"),
-        ("连接手机", "Connect"),
-        ("公网中转（可选）", "Relay (optional)"),
+    /// Stepper labels as localization keys. The visible short English wording
+    /// ("Install" / "Connect" / "Relay (optional)") lives in the String Catalog
+    /// en column, so all copy goes through `L10n` and the language list stays in
+    /// one place (DD-06, AC-14).
+    static let stepTitles: [String] = [
+        "安装插件",
+        "连接手机",
+        "公网中转（可选）",
     ]
 
     /// Footer action copy (AC-15). `copiedKey` reuses the existing catalog entry.
@@ -78,8 +79,10 @@ enum SetupGuideContent {
     /// contract so the view never hard-codes copy.
     static let repositoryAddressLabelKey = "DSH-m 项目地址"
 
-    /// Step 1 screenshot note (DEC-12): the desktop app keeps its own UI language.
-    static let screenshotLanguageNoteKey = "截图里的桌面端界面语言以你 Mac 上的为准"
+    /// Screenshot language note (DD-09): screenshots are captured per App
+    /// language, so the guide no longer asks the user to align the desktop UI
+    /// language by hand.
+    static let screenshotLanguageNoteKey = "截图中的桌面端界面语言会随 App 语言切换"
 
     /// Screenshot asset names in design order S1…S5, distributed 1 / 3 / 1 across
     /// the steps (AC-10, DD-04).
