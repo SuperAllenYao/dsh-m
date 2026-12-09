@@ -121,17 +121,17 @@ struct NetworkLogSettingsSection: View {
     }
 
     private var title: String {
-        state == .generating ? "正在生成…" : "导出网络日志"
+        state == .generating ? L10n.t("正在生成…") : L10n.t("导出网络日志")
     }
 
     private var subtitle: String {
         switch state {
         case .empty:
-            return "暂无网络日志记录"
+            return L10n.t("暂无网络日志记录")
         case .generating:
-            return "正在打包最近 72 小时的记录"
+            return L10n.t("正在打包最近 72 小时的记录")
         default:
-            return "最近 72 小时的连接与重连记录"
+            return L10n.t("最近 72 小时的连接与重连记录")
         }
     }
 

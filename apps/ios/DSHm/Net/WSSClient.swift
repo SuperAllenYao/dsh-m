@@ -138,7 +138,7 @@ final class WSSClient: @unchecked Sendable {
                     return
                 }
                 self.connectTimeout.arm(on: self.queue, after: timeout) { [weak self] in
-                    self?.fail(LinkError.timeout("mux 升级"))
+                    self?.fail(LinkError.timeout(L10n.t("mux 升级")))
                 }
                 self.sendHandshake()
             }
@@ -160,7 +160,7 @@ final class WSSClient: @unchecked Sendable {
                 self.readyContinuation = nil
                 pending?.resume()
             case .failed(let error):
-                self.fail(LinkError.transport("mux 连接 \(self.host):\(self.port) 失败：" + NetworkErrorInterpreter.message(for: error)))
+                self.fail(LinkError.transport(L10n.f("mux 连接 %@:%@ 失败：%@", self.host, String(self.port), NetworkErrorInterpreter.message(for: error))))
             case .cancelled:
                 self.fail(LinkError.cancelled)
             default:
@@ -170,7 +170,7 @@ final class WSSClient: @unchecked Sendable {
         connection.start(queue: queue)
  // Must be disarmed on `.ready`: the upgrade arms its own deadline.
         connectTimeout.arm(on: queue, after: timeout) { [weak self] in
-            self?.fail(LinkError.timeout("mux 连接建立"))
+            self?.fail(LinkError.timeout(L10n.t("mux 连接建立")))
         }
     }
 
@@ -199,7 +199,7 @@ final class WSSClient: @unchecked Sendable {
         connection?.send(content: request, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             if let error {
-                self.fail(LinkError.transport("mux 升级请求发送失败：" + NetworkErrorInterpreter.message(for: error)))
+                self.fail(LinkError.transport(L10n.f("mux 升级请求发送失败：%@", NetworkErrorInterpreter.message(for: error))))
             } else {
                 self.receiveLoop()
             }
@@ -223,7 +223,7 @@ final class WSSClient: @unchecked Sendable {
                 }
             }
             if let error {
-                self.fail(LinkError.transport("mux 接收失败：" + NetworkErrorInterpreter.message(for: error)))
+                self.fail(LinkError.transport(L10n.f("mux 接收失败：%@", NetworkErrorInterpreter.message(for: error))))
                 return
             }
             if isComplete {
@@ -241,12 +241,12 @@ final class WSSClient: @unchecked Sendable {
         let text = String(data: headerData, encoding: .utf8) ?? ""
         let lines = text.components(separatedBy: "\r\n")
         guard let statusLine = lines.first else {
-            fail(LinkError.malformedEnvelope("mux 升级响应为空"))
+            fail(LinkError.malformedEnvelope(L10n.t("mux 升级响应为空")))
             return
         }
         let parts = statusLine.split(separator: " ")
         guard parts.count >= 2, let status = Int(parts[1]) else {
-            fail(LinkError.malformedEnvelope("mux 升级响应状态行非法: \(statusLine)"))
+            fail(LinkError.malformedEnvelope(L10n.f("mux 升级响应状态行非法: %@", statusLine)))
             return
         }
         var headers: [String: String] = [:]
@@ -257,12 +257,12 @@ final class WSSClient: @unchecked Sendable {
             headers[name] = value
         }
         guard status == 101 else {
-            fail(LinkError.httpStatus(status, "mux 升级被拒绝"))
+            fail(LinkError.httpStatus(status, L10n.t("mux 升级被拒绝")))
             return
         }
         let expectedAccept = Data(Insecure.SHA1.hash(data: Data((webSocketKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
         if let accept = headers["sec-websocket-accept"], accept != expectedAccept {
-            fail(LinkError.malformedEnvelope("Sec-WebSocket-Accept 不匹配"))
+            fail(LinkError.malformedEnvelope(L10n.t("Sec-WebSocket-Accept 不匹配")))
             return
         }
         handshakeDone = true
@@ -369,7 +369,7 @@ final class WSSClient: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, let connection = self.connection, !self.finished else { return }
             connection.send(content: data, completion: .contentProcessed { [weak self] error in
-                if let error { self?.fail(LinkError.transport("mux 发送失败: \(error.localizedDescription)")) }
+                if let error { self?.fail(LinkError.transport(L10n.f("mux 发送失败: %@", error.localizedDescription))) }
             })
         }
     }
@@ -382,7 +382,7 @@ final class WSSClient: @unchecked Sendable {
     func ping() {
         guard handshakeDone, !finished else { return }
         if let pingSentAt, Date().timeIntervalSince(pingSentAt) > 10 {
-            fail(LinkError.timeout("mux 心跳无响应"))
+            fail(LinkError.timeout(L10n.t("mux 心跳无响应")))
             return
         }
         let payload = Data(String(Int(Date().timeIntervalSince1970)).utf8)
@@ -412,9 +412,9 @@ final class WSSClient: @unchecked Sendable {
 
     private func handleTransportClosed() {
         if let pingSentAt, Date().timeIntervalSince(pingSentAt) <= 10 {
-            finishClosed(code: 1006, reason: "传输层关闭")
+            finishClosed(code: 1006, reason: L10n.t("传输层关闭"))
         } else {
-            finishClosed(code: 1006, reason: "传输层关闭")
+            finishClosed(code: 1006, reason: L10n.t("传输层关闭"))
         }
     }
 
@@ -428,11 +428,11 @@ final class WSSClient: @unchecked Sendable {
         connection = nil
         let ready = readyContinuation
         readyContinuation = nil
-        ready?.resume(throwing: LinkError.httpStatus(409, reason.isEmpty ? "mux 关闭" : reason))
+        ready?.resume(throwing: LinkError.httpStatus(409, reason.isEmpty ? L10n.t("mux 关闭") : reason))
         let continuation = self.continuation
         self.continuation = nil
         if let continuation {
-            continuation.resume(throwing: LinkError.httpStatus(409, reason.isEmpty ? "mux 关闭" : reason))
+            continuation.resume(throwing: LinkError.httpStatus(409, reason.isEmpty ? L10n.t("mux 关闭") : reason))
         } else {
             emit(.closed(code: code, reason: reason))
         }

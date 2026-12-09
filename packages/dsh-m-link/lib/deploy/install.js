@@ -15,6 +15,7 @@
 
 import { CODES, DeployError } from './errors.js';
 import { shellQuote } from './ssh.js';
+import { DEFAULT_LANG, tr } from '../i18n.js';
 
 export const REMOTE_TMP_ROOT = '/tmp';
 
@@ -79,17 +80,17 @@ export function buildInstallCommand({ layout, input, plan, forceReinit = false }
 }
 
 /** Ensure the remote temp dir exists (owned by the login user). */
-export async function ensureRemoteTemp({ transport, layout }) {
+export async function ensureRemoteTemp({ transport, layout, lang = DEFAULT_LANG }) {
   const script = ['mkdir -p ' + shellQuote(layout.tmpDir), 'chmod 700 ' + shellQuote(layout.tmpDir)].join('\n');
-  await transport.exec(script, { label: '写入临时目录 ' + layout.tmpDir, timeoutMs: 20_000 });
+  await transport.exec(script, { label: tr(lang, '写入临时目录 {dir}', { dir: layout.tmpDir }), timeoutMs: 20_000 });
 }
 
 /**
  * Upload binary + installer + unit and verify the binary checksum on the host.
- * @param {{transport: any, layout: any, binaryPath: string, binarySha256: string, installScriptPath: string, unitPath: string}} options
+ * @param {{transport: any, layout: any, binaryPath: string, binarySha256: string, installScriptPath: string, unitPath: string, lang?: unknown}} options
  */
-export async function pushBundle({ transport, layout, binaryPath, binarySha256, installScriptPath, unitPath }) {
-  await ensureRemoteTemp({ transport, layout });
+export async function pushBundle({ transport, layout, binaryPath, binarySha256, installScriptPath, unitPath, lang = DEFAULT_LANG }) {
+  await ensureRemoteTemp({ transport, layout, lang });
   await transport.upload(binaryPath, layout.binary);
   await transport.upload(installScriptPath, layout.installScript);
   await transport.upload(unitPath, layout.unitFile);
@@ -99,12 +100,12 @@ export async function pushBundle({ transport, layout, binaryPath, binarySha256, 
       '; else openssl dgst -sha256 ' +
       shellQuote(layout.binary) +
       '; fi',
-    { label: '校验远端二进制 sha256', timeoutMs: 60_000 },
+    { label: tr(lang, '校验远端二进制 sha256'), timeoutMs: 60_000 },
   );
   if (!verify.stdout.includes(binarySha256)) {
-    throw new DeployError(CODES.relayChecksumMismatch, '上传后的 relay 二进制 sha256 与本地清单不一致', {
-      hint: '网络传输损坏或上传了错误文件；重试部署。',
-      detail: '远端输出: ' + verify.stdout.trim().slice(0, 300),
+    throw new DeployError(CODES.relayChecksumMismatch, tr(lang, '上传后的 relay 二进制 sha256 与本地清单不一致'), {
+      hint: tr(lang, '网络传输损坏或上传了错误文件；重试部署。'),
+      detail: tr(lang, '远端输出: {output}', { output: verify.stdout.trim().slice(0, 300) }),
     });
   }
   return { remoteBinary: layout.binary, sha256: binarySha256 };
@@ -115,12 +116,12 @@ export async function pushBundle({ transport, layout, binaryPath, binarySha256, 
  * Returns the captured stdout/stderr plus the parsed summary (may be undefined
  * when the installer failed before writing one).
  *
- * @param {{transport: any, layout: any, input: Record<string, any>, plan: Record<string, any>, forceReinit?: boolean}} options
+ * @param {{transport: any, layout: any, input: Record<string, any>, plan: Record<string, any>, forceReinit?: boolean, lang?: unknown}} options
  */
-export async function runRemoteInstaller({ transport, layout, input, plan, forceReinit = false }) {
+export async function runRemoteInstaller({ transport, layout, input, plan, forceReinit = false, lang = DEFAULT_LANG }) {
   const command = buildInstallCommand({ layout, input, plan, forceReinit });
   const result = await transport.execRoot(command, {
-    label: '运行服务器端安装脚本',
+    label: tr(lang, '运行服务器端安装脚本'),
     timeoutMs: 180_000,
     allowFailure: true,
   });
@@ -128,14 +129,14 @@ export async function runRemoteInstaller({ transport, layout, input, plan, force
   let rawSummary;
   try {
     rawSummary = await transport.execRoot('cat ' + shellQuote(layout.summary), {
-      label: '读取安装摘要',
+      label: tr(lang, '读取安装摘要'),
       timeoutMs: 20_000,
       allowFailure: true,
       sensitive: true,
     });
     if (rawSummary.code === 0 && rawSummary.stdout.trim().startsWith('{')) {
       summary = JSON.parse(rawSummary.stdout);
-      if (typeof summary?.init?.secret === 'string') transport.logLine?.('debug', '  (安装摘要含 relay secret，已读入内存，不打印)');
+      if (typeof summary?.init?.secret === 'string') transport.logLine?.('debug', tr(lang, '  (安装摘要含 relay secret，已读入内存，不打印)'));
     }
   } catch {
     summary = undefined;
@@ -144,9 +145,9 @@ export async function runRemoteInstaller({ transport, layout, input, plan, force
 }
 
 /** Best-effort removal of the remote temp dir (never fails the deploy). */
-export async function cleanupRemoteTemp({ transport, layout }) {
+export async function cleanupRemoteTemp({ transport, layout, lang = DEFAULT_LANG }) {
   try {
-    await transport.execRoot('rm -rf ' + shellQuote(layout.tmpDir), { label: '清理远端临时文件', timeoutMs: 20_000, allowFailure: true });
+    await transport.execRoot('rm -rf ' + shellQuote(layout.tmpDir), { label: tr(lang, '清理远端临时文件'), timeoutMs: 20_000, allowFailure: true });
   } catch {
  /* temp dir cleanup is best effort */
   }
@@ -157,22 +158,22 @@ export async function cleanupRemoteTemp({ transport, layout }) {
  * The preflight snapshot tells us what existed before (`had`); anything that was
  * there before is never touched (m2b-plan §2.3).
  *
- * @param {{transport: any, layout: any, had: {user: boolean, configDir: boolean, dataDir: boolean, binary: boolean, config: boolean, unit: boolean}, log: Function}} options
+ * @param {{transport: any, layout: any, had: {user: boolean, configDir: boolean, dataDir: boolean, binary: boolean, config: boolean, unit: boolean}, log: Function, lang?: unknown}} options
  */
-export async function rollbackFreshInstall({ transport, layout, had, log = () => {} }) {
+export async function rollbackFreshInstall({ transport, layout, had, log = () => {}, lang = DEFAULT_LANG }) {
   const steps = [];
   const add = (label, command) => steps.push({ label, command });
-  add('停止并禁用本次创建的 unit', 'systemctl stop dshm-relay >/dev/null 2>&1 || true; systemctl disable dshm-relay >/dev/null 2>&1 || true; rm -f ' + shellQuote(layout.unitPath) + '; systemctl daemon-reload >/dev/null 2>&1 || true');
-  if (had?.binary !== true) add('删除本次安装的二进制', 'rm -f ' + shellQuote(layout.installBin));
-  add('删除本次生成的配置目录', had?.configDir === true ? 'true' : 'rm -rf ' + shellQuote(layout.configDir));
-  add('删除本次生成的数据目录', had?.dataDir === true ? 'true' : 'rm -rf ' + shellQuote(layout.dataDir));
-  if (had?.user !== true) add('删除本次创建的系统用户', 'userdel dshm-relay >/dev/null 2>&1 || true');
-  add('清理远端临时文件', 'rm -rf ' + shellQuote(layout.tmpDir));
+  add(tr(lang, '停止并禁用本次创建的 unit'), 'systemctl stop dshm-relay >/dev/null 2>&1 || true; systemctl disable dshm-relay >/dev/null 2>&1 || true; rm -f ' + shellQuote(layout.unitPath) + '; systemctl daemon-reload >/dev/null 2>&1 || true');
+  if (had?.binary !== true) add(tr(lang, '删除本次安装的二进制'), 'rm -f ' + shellQuote(layout.installBin));
+  add(tr(lang, '删除本次生成的配置目录'), had?.configDir === true ? 'true' : 'rm -rf ' + shellQuote(layout.configDir));
+  add(tr(lang, '删除本次生成的数据目录'), had?.dataDir === true ? 'true' : 'rm -rf ' + shellQuote(layout.dataDir));
+  if (had?.user !== true) add(tr(lang, '删除本次创建的系统用户'), 'userdel dshm-relay >/dev/null 2>&1 || true');
+  add(tr(lang, '清理远端临时文件'), 'rm -rf ' + shellQuote(layout.tmpDir));
   const results = [];
   for (const step of steps) {
-    log('info', '回滚: ' + step.label);
+    log('info', tr(lang, '回滚: {label}', { label: step.label }));
     try {
-      const result = await transport.execRoot(step.command, { label: '回滚: ' + step.label, timeoutMs: 30_000, allowFailure: true });
+      const result = await transport.execRoot(step.command, { label: tr(lang, '回滚: {label}', { label: step.label }), timeoutMs: 30_000, allowFailure: true });
       results.push({ label: step.label, code: result.code });
     } catch (error) {
       results.push({ label: step.label, code: -1, error: String(error?.message ?? error) });

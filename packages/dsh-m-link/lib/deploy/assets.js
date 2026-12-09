@@ -19,6 +19,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { DEFAULT_LANG, tr } from '../i18n.js';
+
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ASSETS_DIR = join(MODULE_DIR, '..', '..', 'assets', 'relay');
 
@@ -57,16 +59,16 @@ export function loadAssets(options = {}) {
     installScriptPath: join(deployDir, 'install.sh'),
     unitPath: join(deployDir, 'dshm-relay.service'),
     deployDir,
- /** @param {string} target e.g. 'linux-amd64' */
-    binary(target) {
+ /** @param {string} target e.g. 'linux-amd64' @param {unknown} [lang] */
+    binary(target, lang = DEFAULT_LANG) {
       const entry = manifest.binaries?.[target];
       if (entry === undefined || typeof entry.sha256 !== 'string') {
-        return { ok: false, error: 'manifest 中没有 ' + target + ' 的 relay 二进制；先运行 bash packages/dsh-m-relay/scripts/build-release.sh' };
+        return { ok: false, error: tr(lang, 'manifest 中没有 {target} 的 relay 二进制；先运行 bash packages/dsh-m-relay/scripts/build-release.sh', { target }) };
       }
       const path = join(assetsDir, entry.file);
-      if (!existsSync(path)) return { ok: false, error: '缺少文件 ' + path + '；先运行 bash packages/dsh-m-relay/scripts/build-release.sh' };
+      if (!existsSync(path)) return { ok: false, error: tr(lang, '缺少文件 {path}；先运行 bash packages/dsh-m-relay/scripts/build-release.sh', { path }) };
       const actual = sha256File(path);
-      if (actual !== entry.sha256) return { ok: false, error: '二进制校验失败：' + path + ' 的 sha256 ' + actual + ' 与清单 ' + entry.sha256 + ' 不一致（重新构建）' };
+      if (actual !== entry.sha256) return { ok: false, error: tr(lang, '二进制校验失败：{path} 的 sha256 {actual} 与清单 {expected} 不一致（重新构建）', { path, actual, expected: entry.sha256 }) };
       return { ok: true, path, sha256: entry.sha256, size: entry.size, version: manifest.version, target };
     },
   };

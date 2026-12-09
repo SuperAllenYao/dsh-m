@@ -10,6 +10,7 @@
 
 import { shortFingerprint } from './audit.js';
 import { tokenFingerprint } from './apns.js';
+import { normalizeLang, pushBody, pushFallbackTitle } from './i18n.js';
 
 const DEDUPE_LIMIT = 512;
 
@@ -40,13 +41,16 @@ export const APPROVAL_CATEGORY = 'dshm-approval';
  *
  * @param {SessionTitleInfo|null|undefined} info
  * @param {string} fallback session-shaped title used when no title info exists (callers pass "未命名会话")
+ * @param {{blank?: string, unnamed?: string}} [labels] localized empty-title wording
+ *   (UI copy, not user data: DD-11/AC-17 — a real session title stays verbatim)
  * @returns {string}
  */
-export function pushTitleForSession(info, fallback) {
+export function pushTitleForSession(info, fallback, labels = {}) {
   if (info === null || typeof info !== 'object') return fallback;
   const title = typeof info.title === 'string' ? info.title.trim() : '';
   if (title.length > 0) return title;
-  return info.blank === true ? '新会话' : '未命名会话';
+  if (info.blank === true) return typeof labels.blank === 'string' ? labels.blank : '新会话';
+  return typeof labels.unnamed === 'string' ? labels.unnamed : '未命名会话';
 }
 
 /**
@@ -100,6 +104,8 @@ export class Notifier {
  * log?: (message: string) => void,
  * now?: => number,
  * isTurnEndWatched?: (device) => boolean,
+ * isApprovalWatched?: (device) => boolean,
+ * isQuestionWatched?: (device) => boolean,
  * resolveSessionTitle?: (sessionId: string) => Promise<SessionTitleInfo|undefined>|SessionTitleInfo|undefined,
  * hostInfo?: () => {hostId?: string, hostName?: string},
  * }} options
@@ -124,6 +130,8 @@ export class Notifier {
     log = () => {},
     now = () => Date.now(),
     isTurnEndWatched = () => false,
+    isApprovalWatched = () => false,
+    isQuestionWatched = () => false,
     resolveSessionTitle = () => undefined,
     hostInfo,
   }) {
@@ -153,6 +161,14 @@ export class Notifier {
  * quiet and not double-push. Approval/question frames are unaffected.
  */
     this.isTurnEndWatched = typeof isTurnEndWatched === 'function' ? isTurnEndWatched : () => false;
+ /**
+  * DEF-001 (DD-14/DD-15/DD-16): while the host path owns approval/question
+  * delivery for this device set (host event bus / list-diff watcher active),
+  * the frame path must stay quiet so the same event is not pushed twice.
+  * Predicates are global by design: the host path is not per-device.
+  */
+    this.isApprovalWatched = typeof isApprovalWatched === 'function' ? isApprovalWatched : () => false;
+    this.isQuestionWatched = typeof isQuestionWatched === 'function' ? isQuestionWatched : () => false;
     this.seen = new Set();
  /** deviceId -> last silent-push timestamp (M4 coalescing window). */
     this.lastSilentAt = new Map();
@@ -231,25 +247,39 @@ export class Notifier {
       return;
     }
     if (value.type === 'waterfall' && value.event === 'approval/request') {
+ // DEF-001 (DD-14): the host event bus owns approval delivery whenever it is
+ // active — the frame path would push the same event a second time.
+      if (this.isApprovalWatched(device)) {
+        this.log('suppressed frame-path approval push: host path active');
+        return;
+      }
       if (!this.config.approval || !this.dedupe('approval|' + String(value.eventId))) return;
       const rawToolName = typeof value.request?.toolName === 'string' ? value.request.toolName.trim() : '';
       if (rawToolName.length === 0) this.log('approval push missing toolName: ' + String(value.eventId));
+      // Payload keeps the historical placeholder; the body localizes it.
       const toolName = rawToolName.length > 0 ? rawToolName : '未知工具';
       const sessionId = typeof value.agentId === 'string' ? value.agentId : undefined;
       this.notify(device, {
         kind: 'approval',
- // title = the triggering session's title, body = the pending action.
-        title: '未命名会话',
+ // title = the triggering session's title; body follows the device language
+ // (AC-17) and only describes the pending action.
         titleSessionId: sessionId,
-        body: '等待审批：' + toolName,
+        bodyParams: { toolName: rawToolName },
         threadId: sessionId,
- // The category is what makes iOS render the 允许/拒绝 actions (M4).
+ // Frame-path fallback keeps the pre-existing shape (C-4): eventId + category
+ // make iOS render the 允许/拒绝 actions (M4). The host path never sends them.
         category: APPROVAL_CATEGORY,
         data: { type: 'approval', toolName, eventId: value.eventId, sessionId: value.agentId },
       });
       return;
     }
     if (value.type === 'waterfall' && value.event === 'user-questions/request') {
+ // DEF-001 (DD-15): the host-side list watcher owns question delivery while it
+ // is running; keep the frame path as the fallback for hosts without it.
+      if (this.isQuestionWatched(device)) {
+        this.log('suppressed frame-path question push: host path active');
+        return;
+      }
       if (!this.config.questions || !this.dedupe('question|' + String(value.eventId))) return;
       const questions = Array.isArray(value.request?.questions) ? value.request.questions : [];
  // A waterfall without usable questions can only open an empty card; the
@@ -258,9 +288,8 @@ export class Notifier {
       const sessionId = typeof value.agentId === 'string' ? value.agentId : undefined;
       this.notify(device, {
         kind: 'question',
-        title: '未命名会话',
         titleSessionId: sessionId,
-        body: '等待作答 ' + String(questions.length) + ' 个问题',
+        bodyParams: { count: questions.length },
         threadId: sessionId,
         data: {
           type: 'question',
@@ -290,10 +319,8 @@ export class Notifier {
         if (!this.config.turnEnd) return;
         this.notify(device, {
           kind: 'turn-end',
-          title: '未命名会话',
           titleSessionId: sessionId,
- // Title carries the session; the body only describes the event.
-          body: '回合结束',
+ // Title carries the session; the body only describes the event (device language).
           threadId: sessionId,
           data: { type: 'turn-end', sessionId },
         });
@@ -303,11 +330,9 @@ export class Notifier {
         if (!this.config.failure) return;
         this.notify(device, {
           kind: 'failure',
-          title: '未命名会话',
           titleSessionId: sessionId,
  // The protocol has no error text on turn/end (only reason.kind), so
  // there is no cheap detail to append: report the event only.
-          body: '回合失败',
           threadId: sessionId,
           data: { type: 'failure', sessionId },
         });
@@ -327,7 +352,7 @@ export class Notifier {
  * Resolve the alert title — and whether the session is a **subagent child** —
  * for one push.
  *
- * `title` is the session-shaped fallback (callers pass "未命名会话"); `titleSessionId` is the
+ * `title` is the session-shaped fallback (localized when omitted); `titleSessionId` is the
  * session the alert belongs to, resolved through `resolveSessionTitle`. The
  * resolver may be async (link-server refreshes its `session/list` title cache
  * on demand) — this runs inside the send queue, never on the bridge path.
@@ -337,27 +362,49 @@ export class Notifier {
  * the silent push whenever this returns a parent (second line of defence when
  * the open frame was not observed, e.g. the plugin restarted mid-stream).
  */
-  async alertTitleInfo(titleSessionId, fallbackTitle) {
-    if (typeof titleSessionId !== 'string' || titleSessionId.length === 0) {
-      return { title: fallbackTitle };
-    }
-    let info;
-    try {
-      info = await this.resolveSessionTitle(titleSessionId);
-    } catch {
-      info = undefined;
+  async alertTitleInfo(titleSessionId, fallbackTitle, lang, titleInfo) {
+    // UI copy (not user data): the empty-title wording follows the device
+    // language; a real session title is always shown verbatim.
+    const labels = { blank: pushFallbackTitle(lang, true), unnamed: pushFallbackTitle(lang, false) };
+    const fallback =
+      typeof fallbackTitle === 'string' && fallbackTitle.length > 0 ? fallbackTitle : labels.unnamed;
+    let info = titleInfo;
+    if (info === undefined) {
+      if (typeof titleSessionId !== 'string' || titleSessionId.length === 0) {
+        return { title: fallback };
+      }
+      try {
+        info = await this.resolveSessionTitle(titleSessionId);
+      } catch {
+        info = undefined;
+      }
     }
     const parentSessionId =
       typeof info?.parentSessionId === 'string' && info.parentSessionId.length > 0
         ? info.parentSessionId
         : undefined;
     return {
-      title: pushTitleForSession(info, fallbackTitle),
+      title: pushTitleForSession(info, fallback, labels),
       ...(parentSessionId === undefined ? {} : { parentSessionId }),
     };
   }
 
-  notify(device, { kind, title, titleSessionId, body, threadId, data, category, collapseId }) {
+ /**
+  * Queue one alert push for one device.
+  *
+  * `lang` comes from the device record (`language`, C-2; missing/invalid -> zh)
+  * and selects the body wording + empty-title fallback (AC-17). A real session
+  * title is user data and is never translated.
+  *
+  * `dedupeKey` is intentionally NOT part of this method: one event fans out to
+  * several devices, so the caller dedupes **once per event** before the loop
+  * (`link-server` host paths) or before calling `notify` (frame path).
+  *
+  * @returns {boolean} true when the alert was queued for delivery.
+  */
+  notify(device, { kind, title, titleSessionId, titleInfo, body, bodyParams, threadId, data, category, collapseId }) {
+    const lang = normalizeLang(device?.language);
+    const resolvedBody = body !== undefined ? body : pushBody(lang, kind, bodyParams ?? {});
     const delivery = this.apns.mode === 'ready' ? 'push' : this.apns.mode;
     this.audit.record('notify.' + kind, {
       deviceId: device.deviceId,
@@ -366,18 +413,18 @@ export class Notifier {
  // A short correlation fingerprint only — never the event payload.
       ref: shortFingerprint(String(data?.eventId ?? data?.sessionId ?? '')),
     });
-    if (device.pushToken === undefined) return;
+    if (device.pushToken === undefined) return false;
     this.queue = this.queue
       .then(async () => {
-        const titleInfo = await this.alertTitleInfo(titleSessionId, title);
-        if (titleInfo.parentSessionId !== undefined) {
+        const resolvedTitle = await this.alertTitleInfo(titleSessionId, title, lang, titleInfo);
+        if (resolvedTitle.parentSessionId !== undefined) {
  // 用户要求：子代理会话永不推送（alert 与后台静默推送都不发）。
           this.log('suppressed subagent push: ' + kind + ' session=' + String(titleSessionId));
           this.audit.record('notify.suppressed-subagent', {
             deviceId: device.deviceId,
             delivery,
             kind,
-            ref: shortFingerprint(String(titleInfo.parentSessionId)),
+            ref: shortFingerprint(String(resolvedTitle.parentSessionId)),
           });
           return { suppressed: true };
         }
@@ -387,8 +434,8 @@ export class Notifier {
             deviceToken: device.pushToken,
             environment: device.pushEnvironment,
             topic: this.apns.topic,
-            title: titleInfo.title,
-            body,
+            title: resolvedTitle.title,
+            body: resolvedBody,
             threadId,
             data: this.withHostFields(data),
             category,
@@ -404,6 +451,7 @@ export class Notifier {
         if (result?.ok === false) this.log('APNs send failed (' + kind + '): ' + String(result.error));
       })
       .catch((error) => this.log('APNs send failed (' + kind + '): ' + String(error?.message ?? error)));
+    return true;
   }
 
  /**

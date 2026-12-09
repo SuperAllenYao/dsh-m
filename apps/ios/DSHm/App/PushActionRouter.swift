@@ -117,6 +117,13 @@ enum PushActionRouter {
     }
 
  /// Maps one notification response to the work the app must do.
+ ///
+ /// Host-path pushes (C-4) carry no `aps.category`, so iOS only delivers the
+ /// default tap here: that is `.deepLink(sessionId:)` and the app opens the
+ /// session (the source Mac comes from the payload `hostId`, handled by the app
+ /// delegate). Should an approval action arrive without an `eventId` (stale
+ /// category / malformed payload), `approvalRoute` returns `.fallback` — the app
+ /// never answers an event it cannot address.
     static func route(userInfo: [AnyHashable: Any], actionIdentifier: String) -> PushApprovalRoute {
         if let outcome = approvalOutcome(forActionIdentifier: actionIdentifier) {
             return approvalRoute(userInfo: userInfo, outcome: outcome)

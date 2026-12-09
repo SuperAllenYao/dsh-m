@@ -77,7 +77,7 @@ final class RemoteMux {
             case .text(let text):
                 self.handle(text: text)
             case .closed(let code, let reason):
-                self.handleSocketClosed(error: LinkError.transport("mux 已关闭(\(code)) \(reason)"))
+                self.handleSocketClosed(error: LinkError.transport(L10n.f("mux 已关闭(%lld) %@", code, reason)))
             case .failed(let error):
                 self.handleSocketClosed(error: error)
             case .opened, .pong:
@@ -137,7 +137,7 @@ final class RemoteMux {
         let value = try frame.encodedJSON()
         let data = try JSONEncoder().encode(value)
         guard let text = String(data: data, encoding: .utf8) else {
-            throw LinkError.malformedEnvelope("frame UTF-8 编码失败")
+            throw LinkError.malformedEnvelope(L10n.t("frame UTF-8 编码失败"))
         }
         try ws.send(text: text)
     }

@@ -41,9 +41,9 @@ enum P1ProtocolError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .violation(let message):
-            return "dsh-m/2 协议违例: \(message)"
+            return L10n.f("dsh-m/2 协议违例: %@", String(describing: message))
         case .frameTooLarge(let bytes, let limit):
-            return "dsh-m/2 单帧 \(bytes)B 超过上限 \(limit)B"
+            return L10n.f("dsh-m/2 单帧 %lldB 超过上限 %lldB", bytes, limit)
         }
     }
 
@@ -197,18 +197,18 @@ enum P1ClientFrame: Equatable {
 
     private static func encodeHello(_ hello: P1Hello) throws -> JSONValue {
         guard hello.v == P1Proto.version else {
-            throw P1ProtocolError.violation("hello.v=\(hello.v) 不受支持（需要 \(P1Proto.version)）")
+            throw P1ProtocolError.violation(L10n.f("hello.v=%@ 不受支持（需要 %@）", String(describing: hello.v), String(describing: P1Proto.version)))
         }
         let name = hello.client.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            throw P1ProtocolError.violation("hello.client.name 不能为空")
+            throw P1ProtocolError.violation(L10n.t("hello.client.name 不能为空"))
         }
         var client: [String: JSONValue] = ["name": .string(name)]
         if let version = hello.client.version, !version.isEmpty {
             client["version"] = .string(version)
         }
         guard !hello.auth.isEmpty else {
-            throw P1ProtocolError.violation("hello.auth 需要 ticket 或 muxToken")
+            throw P1ProtocolError.violation(L10n.t("hello.auth 需要 ticket 或 muxToken"))
         }
         var auth: [String: JSONValue] = [:]
         if let ticket = hello.auth.ticket, !ticket.isEmpty { auth["ticket"] = .string(ticket) }
@@ -236,10 +236,10 @@ enum P1ClientFrame: Equatable {
         ]
         if let resume = hello.resume {
             guard !resume.logEpoch.isEmpty else {
-                throw P1ProtocolError.violation("hello.resume.logEpoch 不能为空")
+                throw P1ProtocolError.violation(L10n.t("hello.resume.logEpoch 不能为空"))
             }
             guard resume.sid >= 0 else {
-                throw P1ProtocolError.violation("hello.resume.sid 必须为非负整数")
+                throw P1ProtocolError.violation(L10n.t("hello.resume.sid 必须为非负整数"))
             }
             object["resume"] = .object([
                 "logEpoch": .string(resume.logEpoch),
@@ -255,13 +255,13 @@ enum P1ClientFrame: Equatable {
 
     private static func encodeRPC(_ call: P1RPCCall) throws -> JSONValue {
         guard !call.id.isEmpty, call.id.utf8.count <= P1ProtocolLimits.maxRPCIdLength else {
-            throw P1ProtocolError.violation("rpc.id 必须为 1…\(P1ProtocolLimits.maxRPCIdLength) 字节的字符串")
+            throw P1ProtocolError.violation(L10n.f("rpc.id 必须为 1…%@ 字节的字符串", String(describing: P1ProtocolLimits.maxRPCIdLength)))
         }
         guard isEndpoint(call.endpoint) else {
-            throw P1ProtocolError.violation("rpc.endpoint 必须形如 ns/method: \(call.endpoint)")
+            throw P1ProtocolError.violation(L10n.f("rpc.endpoint 必须形如 ns/method: %@", String(describing: call.endpoint)))
         }
         guard case .object = call.body else {
-            throw P1ProtocolError.violation("rpc.body 必须是 client-request 对象")
+            throw P1ProtocolError.violation(L10n.t("rpc.body 必须是 client-request 对象"))
         }
         var object: [String: JSONValue] = [
             "type": .string("rpc"),
@@ -279,10 +279,10 @@ enum P1ClientFrame: Equatable {
         switch frame {
         case .open(let streamId, _, _), .item(let streamId, _), .end(let streamId), .cancel(let streamId):
             guard !streamId.isEmpty else {
-                throw P1ProtocolError.violation("\(streamIdType(of: frame)).streamId 不能为空")
+                throw P1ProtocolError.violation(L10n.f("%@.streamId 不能为空", String(describing: streamIdType(of: frame))))
             }
         case .serverItem, .serverEnd, .serverError:
-            throw P1ProtocolError.violation("不能把服务端 mux 帧编码成上行帧")
+            throw P1ProtocolError.violation(L10n.t("不能把服务端 mux 帧编码成上行帧"))
         }
  // Upstream mux frames are forwarded verbatim (plugin byte-bridge semantics):
  // endpoints are not validated here — `$events` legitimately has no
@@ -290,7 +290,7 @@ enum P1ClientFrame: Equatable {
         do {
             return try frame.encodedJSON()
         } catch {
-            throw P1ProtocolError.violation("mux 帧编码失败: \(error.localizedDescription)")
+            throw P1ProtocolError.violation(L10n.f("mux 帧编码失败: %@", String(describing: error.localizedDescription)))
         }
     }
 
@@ -343,13 +343,13 @@ struct P1Caps: Decodable, Equatable {
               let resume = try container.decodeIfPresent(Bool.self, forKey: .resume),
               let maxInFlight = try container.decodeIfPresent(Int.self, forKey: .maxInFlight),
               let replayBytes = try container.decodeIfPresent(Int.self, forKey: .replayBytes) else {
-            throw P1ProtocolError.violation("welcome.caps 缺少必填字段")
+            throw P1ProtocolError.violation(L10n.t("welcome.caps 缺少必填字段"))
         }
         guard maxInFlight >= 1 else {
-            throw P1ProtocolError.violation("welcome.caps.maxInFlight 非法: \(maxInFlight)")
+            throw P1ProtocolError.violation(L10n.f("welcome.caps.maxInFlight 非法: %@", String(describing: maxInFlight)))
         }
         guard replayBytes >= 0 else {
-            throw P1ProtocolError.violation("welcome.caps.replayBytes 非法: \(replayBytes)")
+            throw P1ProtocolError.violation(L10n.f("welcome.caps.replayBytes 非法: %@", String(describing: replayBytes)))
         }
         self.unary = unary
         self.resume = resume
@@ -386,31 +386,31 @@ struct P1ResumeInfo: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let ok = try container.decodeIfPresent(Bool.self, forKey: .ok) else {
-            throw P1ProtocolError.violation("welcome.resume.ok 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.resume.ok 必填"))
         }
         guard let rawMode = try container.decodeIfPresent(String.self, forKey: .mode) else {
-            throw P1ProtocolError.violation("welcome.resume.mode 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.resume.mode 必填"))
         }
         guard let mode = Mode(rawValue: rawMode) else {
-            throw P1ProtocolError.violation("welcome.resume.mode 未知: \(rawMode)")
+            throw P1ProtocolError.violation(L10n.f("welcome.resume.mode 未知: %@", String(describing: rawMode)))
         }
         let replayed = try container.decodeIfPresent(Int.self, forKey: .replayed)
         let reason = try container.decodeIfPresent(String.self, forKey: .reason)
         if ok {
             guard mode != .reset else {
-                throw P1ProtocolError.violation("welcome.resume 自相矛盾: ok=true 但 mode=reset")
+                throw P1ProtocolError.violation(L10n.t("welcome.resume 自相矛盾: ok=true 但 mode=reset"))
             }
             if mode == .replay {
                 guard let replayed, replayed >= 0 else {
-                    throw P1ProtocolError.violation("welcome.resume 在 replay 模式缺少 replayed")
+                    throw P1ProtocolError.violation(L10n.t("welcome.resume 在 replay 模式缺少 replayed"))
                 }
             }
         } else {
             guard mode == .reset else {
-                throw P1ProtocolError.violation("welcome.resume 自相矛盾: ok=false 但 mode=\(rawMode)")
+                throw P1ProtocolError.violation(L10n.f("welcome.resume 自相矛盾: ok=false 但 mode=%@", String(describing: rawMode)))
             }
             guard let reason, !reason.isEmpty else {
-                throw P1ProtocolError.violation("welcome.resume 在 reset 模式缺少 reason")
+                throw P1ProtocolError.violation(L10n.t("welcome.resume 在 reset 模式缺少 reason"))
             }
         }
         self.ok = ok
@@ -439,35 +439,35 @@ struct P1Welcome: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let type = try container.decodeIfPresent(String.self, forKey: .type), type == "welcome" else {
-            throw P1ProtocolError.violation("期望 welcome 帧")
+            throw P1ProtocolError.violation(L10n.t("期望 welcome 帧"))
         }
         guard let v = try container.decodeIfPresent(Int.self, forKey: .v) else {
-            throw P1ProtocolError.violation("welcome 缺少 v")
+            throw P1ProtocolError.violation(L10n.t("welcome 缺少 v"))
         }
         guard v == P1Proto.version else {
-            throw P1ProtocolError.violation("welcome.v=\(v) 不受支持")
+            throw P1ProtocolError.violation(L10n.f("welcome.v=%@ 不受支持", String(describing: v)))
         }
         guard let proto = try container.decodeIfPresent(String.self, forKey: .proto), proto == P1Proto.name else {
-            throw P1ProtocolError.violation("welcome.proto 不是 \(P1Proto.name)")
+            throw P1ProtocolError.violation(L10n.f("welcome.proto 不是 %@", String(describing: P1Proto.name)))
         }
         guard let deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId), !deviceId.isEmpty else {
-            throw P1ProtocolError.violation("welcome.deviceId 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.deviceId 必填"))
         }
         guard let epoch = try container.decodeIfPresent(String.self, forKey: .epoch), !epoch.isEmpty else {
-            throw P1ProtocolError.violation("welcome.epoch 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.epoch 必填"))
         }
         guard let sid = try container.decodeIfPresent(Int64.self, forKey: .sid), sid >= 0 else {
-            throw P1ProtocolError.violation("welcome.sid 必须为非负整数")
+            throw P1ProtocolError.violation(L10n.t("welcome.sid 必须为非负整数"))
         }
         guard let resume = try container.decodeIfPresent(P1ResumeInfo.self, forKey: .resume) else {
-            throw P1ProtocolError.violation("welcome.resume 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.resume 必填"))
         }
         guard let caps = try container.decodeIfPresent(P1Caps.self, forKey: .caps) else {
-            throw P1ProtocolError.violation("welcome.caps 必填")
+            throw P1ProtocolError.violation(L10n.t("welcome.caps 必填"))
         }
         let ticket = try container.decodeIfPresent(String.self, forKey: .ticket)
         if let ticket, ticket.isEmpty {
-            throw P1ProtocolError.violation("welcome.ticket 不能为空字符串")
+            throw P1ProtocolError.violation(L10n.t("welcome.ticket 不能为空字符串"))
         }
         self.v = v
         self.proto = proto
@@ -494,23 +494,23 @@ struct P1DownEnvelope: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let type = try container.decodeIfPresent(String.self, forKey: .type), type == "down" else {
-            throw P1ProtocolError.violation("期望 down 帧")
+            throw P1ProtocolError.violation(L10n.t("期望 down 帧"))
         }
         guard let sid = try container.decodeIfPresent(Int64.self, forKey: .sid), sid >= 1 else {
-            throw P1ProtocolError.violation("down.sid 必须 ≥ 1")
+            throw P1ProtocolError.violation(L10n.t("down.sid 必须 ≥ 1"))
         }
         guard let frame = try container.decodeIfPresent(JSONValue.self, forKey: .frame) else {
-            throw P1ProtocolError.violation("down.frame 必填")
+            throw P1ProtocolError.violation(L10n.t("down.frame 必填"))
         }
         guard case .object = frame else {
-            throw P1ProtocolError.violation("down.frame 必须是 JSON 对象")
+            throw P1ProtocolError.violation(L10n.t("down.frame 必须是 JSON 对象"))
         }
         guard let frameType = frame["type"]?.stringValue, !frameType.isEmpty else {
-            throw P1ProtocolError.violation("down.frame 缺少 type")
+            throw P1ProtocolError.violation(L10n.t("down.frame 缺少 type"))
         }
         if Self.requiresStreamId(frameType) {
             guard let streamId = frame["streamId"]?.stringValue, !streamId.isEmpty else {
-                throw P1ProtocolError.violation("down.frame(\(frameType)) 缺少 streamId")
+                throw P1ProtocolError.violation(L10n.f("down.frame(%@) 缺少 streamId", String(describing: frameType)))
             }
         }
         self.sid = sid
@@ -550,15 +550,15 @@ struct P1RPCResult: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let type = try container.decodeIfPresent(String.self, forKey: .type), type == "rpc/result" else {
-            throw P1ProtocolError.violation("期望 rpc/result 帧")
+            throw P1ProtocolError.violation(L10n.t("期望 rpc/result 帧"))
         }
         guard let id = try container.decodeIfPresent(String.self, forKey: .id),
               !id.isEmpty,
               id.utf8.count <= P1ProtocolLimits.maxRPCIdLength else {
-            throw P1ProtocolError.violation("rpc/result.id 非法")
+            throw P1ProtocolError.violation(L10n.t("rpc/result.id 非法"))
         }
         guard let status = try container.decodeIfPresent(Int.self, forKey: .status), (0...999).contains(status) else {
-            throw P1ProtocolError.violation("rpc/result.status 非法")
+            throw P1ProtocolError.violation(L10n.t("rpc/result.status 非法"))
         }
         let contentType = try container.decodeIfPresent(String.self, forKey: .contentType)
         let hasBody = container.contains(.body)
@@ -569,7 +569,7 @@ struct P1RPCResult: Decodable, Equatable {
         }
         let bodyText = try container.decodeIfPresent(String.self, forKey: .bodyText)
         guard hasBody != (bodyText != nil) else {
-            throw P1ProtocolError.violation("rpc/result 必须且只能携带 body 或 bodyText 之一")
+            throw P1ProtocolError.violation(L10n.t("rpc/result 必须且只能携带 body 或 bodyText 之一"))
         }
         self.id = id
         self.status = status
@@ -599,15 +599,15 @@ struct P1RPCErrorFrame: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let type = try container.decodeIfPresent(String.self, forKey: .type), type == "rpc/error" else {
-            throw P1ProtocolError.violation("期望 rpc/error 帧")
+            throw P1ProtocolError.violation(L10n.t("期望 rpc/error 帧"))
         }
         guard let id = try container.decodeIfPresent(String.self, forKey: .id),
               !id.isEmpty,
               id.utf8.count <= P1ProtocolLimits.maxRPCIdLength else {
-            throw P1ProtocolError.violation("rpc/error.id 非法")
+            throw P1ProtocolError.violation(L10n.t("rpc/error.id 非法"))
         }
         guard let error = try container.decodeIfPresent(RemoteError.self, forKey: .error) else {
-            throw P1ProtocolError.violation("rpc/error 缺少 error.code/message")
+            throw P1ProtocolError.violation(L10n.t("rpc/error 缺少 error.code/message"))
         }
         self.id = id
         self.error = error
@@ -625,7 +625,7 @@ struct P1PongFrame: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let type = try container.decodeIfPresent(String.self, forKey: .type), type == "pong" else {
-            throw P1ProtocolError.violation("期望 pong 帧")
+            throw P1ProtocolError.violation(L10n.t("期望 pong 帧"))
         }
         self.ts = try container.decodeIfPresent(Int64.self, forKey: .ts)
     }
@@ -652,7 +652,7 @@ extension P1ServerFrame: Decodable {
     init(from decoder: Decoder) throws {
         let probe = try decoder.container(keyedBy: TypeKey.self)
         guard let type = try probe.decodeIfPresent(String.self, forKey: .type) else {
-            throw P1ProtocolError.violation("服务端帧缺少 type")
+            throw P1ProtocolError.violation(L10n.t("服务端帧缺少 type"))
         }
         switch type {
         case "welcome":
@@ -666,7 +666,7 @@ extension P1ServerFrame: Decodable {
         case "pong":
             self = .pong(try P1PongFrame(from: decoder))
         default:
-            throw P1ProtocolError.violation("未知服务端帧类型 \(type)")
+            throw P1ProtocolError.violation(L10n.f("未知服务端帧类型 %@", String(describing: type)))
         }
     }
 }
@@ -680,9 +680,9 @@ enum P1FrameCodec {
     static func encodeText(_ frame: P1ClientFrame, maxBytes: Int = P1ProtocolLimits.maxFrameBytes) throws -> String {
         let value = try frame.encodedJSON()
         let data = try JSONEncoder().encode(value)
-        try checkSize(data.count, limit: maxBytes, direction: "上行帧")
+        try checkSize(data.count, limit: maxBytes, direction: L10n.t("上行帧"))
         guard let text = String(data: data, encoding: .utf8) else {
-            throw P1ProtocolError.violation("上行帧不是合法 UTF-8")
+            throw P1ProtocolError.violation(L10n.t("上行帧不是合法 UTF-8"))
         }
         return text
     }
@@ -692,9 +692,9 @@ enum P1FrameCodec {
     static func decodeServerFrame(_ text: String, maxBytes: Int = P1ProtocolLimits.maxFrameBytes) throws -> P1ServerFrame {
         let byteCount = text.utf8.count
         guard byteCount > 0 else {
-            throw P1ProtocolError.violation("空帧")
+            throw P1ProtocolError.violation(L10n.t("空帧"))
         }
-        try checkSize(byteCount, limit: maxBytes, direction: "下行帧")
+        try checkSize(byteCount, limit: maxBytes, direction: L10n.t("下行帧"))
         do {
             return try JSONDecoder().decode(P1ServerFrame.self, from: Data(text.utf8))
         } catch let error as P1ProtocolError {
@@ -713,19 +713,19 @@ enum P1FrameCodec {
  /// 协商 gzip 后发 binary，且字节必须是合法 gzip。
     static func inflateBinaryFrame(_ data: Data) throws -> String {
         guard let version = data.first else {
-            throw P1ProtocolError.violation("binary 空帧")
+            throw P1ProtocolError.violation(L10n.t("binary 空帧"))
         }
         guard version == 0x01 else {
-            throw P1ProtocolError.violation("binary 帧版本不支持: \(version)")
+            throw P1ProtocolError.violation(L10n.f("binary 帧版本不支持: %@", String(describing: version)))
         }
         let inflated: Data
         do {
             inflated = try HTTPCompression.gunzip(Data(data.dropFirst()))
         } catch {
-            throw P1ProtocolError.violation("binary 帧 gunzip 失败: \(error.localizedDescription)")
+            throw P1ProtocolError.violation(L10n.f("binary 帧 gunzip 失败: %@", String(describing: error.localizedDescription)))
         }
         guard let text = String(data: inflated, encoding: .utf8) else {
-            throw P1ProtocolError.violation("binary 帧解压后不是 UTF-8 JSON")
+            throw P1ProtocolError.violation(L10n.t("binary 帧解压后不是 UTF-8 JSON"))
         }
         return text
     }
@@ -739,15 +739,15 @@ enum P1FrameCodec {
     private static func describe(_ error: DecodingError) -> String {
         switch error {
         case .typeMismatch(let type, let context):
-            return "字段类型不符（期望 \(type)）：\(path(context.codingPath)) \(context.debugDescription)"
+            return L10n.f("字段类型不符（期望 %@）：%@ %@", String(describing: type), String(describing: path(context.codingPath)), String(describing: context.debugDescription))
         case .valueNotFound(let type, let context):
-            return "缺少数值（\(type)）：\(path(context.codingPath)) \(context.debugDescription)"
+            return L10n.f("缺少数值（%@）：%@ %@", String(describing: type), String(describing: path(context.codingPath)), String(describing: context.debugDescription))
         case .keyNotFound(let key, let context):
-            return "缺少字段 \(key.stringValue)：\(path(context.codingPath))"
+            return L10n.f("缺少字段 %@：%@", String(describing: key.stringValue), String(describing: path(context.codingPath)))
         case .dataCorrupted(let context):
-            return "内容非法：\(path(context.codingPath)) \(context.debugDescription)"
+            return L10n.f("内容非法：%@ %@", String(describing: path(context.codingPath)), String(describing: context.debugDescription))
         @unknown default:
-            return "无法解析的 JSON"
+            return L10n.t("无法解析的 JSON")
         }
     }
 
@@ -895,7 +895,7 @@ enum P1Failure: Error, Equatable {
         case .bufferOverflow:
             return .bufferOverflow(code: code, reason: reason)
         case .frameTooLarge:
-            return .frameTooLarge(reason: reason.isEmpty ? "单帧过大" : reason)
+            return .frameTooLarge(reason: reason.isEmpty ? L10n.t("单帧过大") : reason)
         case .normalClosure, .goingAway, .noStatus, .abnormalClosure, nil:
             return .socketClosed(code: code, reason: reason)
         }
@@ -975,29 +975,29 @@ enum P1Failure: Error, Equatable {
     var userMessage: String {
         switch self {
         case .fallbackLegacy(let code, let reason):
-            return "dsh-m/2 不可用（close \(code)\(reason.isEmpty ? "" : ": \(reason)")），回退旧连接"
+            return L10n.f("dsh-m/2 不可用（close %lld%@），回退旧连接", code, reason.isEmpty ? "" : ": \(reason)")
         case .authRetry(let code, let reason):
-            return "dsh-m/2 认证失败（close \(code)\(reason.isEmpty ? "" : ": \(reason)")），重试认证"
+            return L10n.f("dsh-m/2 认证失败（close %lld%@），重试认证", code, reason.isEmpty ? "" : ": \(reason)")
         case .helloRequired(let code, let reason):
-            return "dsh-m/2 握手异常（close \(code)\(reason.isEmpty ? "" : ": \(reason)")）"
+            return L10n.f("dsh-m/2 握手异常（close %lld%@）", code, reason.isEmpty ? "" : ": \(reason)")
         case .connectionConflict(let code, let reason):
-            return "dsh-m/2 连接冲突（close \(code)\(reason.isEmpty ? "" : ": \(reason)")）"
+            return L10n.f("dsh-m/2 连接冲突（close %lld%@）", code, reason.isEmpty ? "" : ": \(reason)")
         case .upstreamClosed(let code, let reason):
-            return "上游 mux 已断开（close \(code)\(reason.isEmpty ? "" : ": \(reason)")）"
+            return L10n.f("上游 mux 已断开（close %lld%@）", code, reason.isEmpty ? "" : ": \(reason)")
         case .bufferOverflow(let code, let reason):
-            return "dsh-m/2 缓冲溢出（close \(code)\(reason.isEmpty ? "" : ": \(reason)")）"
+            return L10n.f("dsh-m/2 缓冲溢出（close %lld%@）", code, reason.isEmpty ? "" : ": \(reason)")
         case .frameTooLarge(let reason):
-            return "dsh-m/2 帧过大：\(reason)"
+            return L10n.f("dsh-m/2 帧过大：%@", String(describing: reason))
         case .socketClosed(let code, let reason):
-            return "dsh-m/2 连接关闭（close \(code)\(reason.isEmpty ? "" : ": \(reason)")）"
+            return L10n.f("dsh-m/2 连接关闭（close %lld%@）", code, reason.isEmpty ? "" : ": \(reason)")
         case .protocolViolation(let message):
-            return "dsh-m/2 协议异常：\(message)"
+            return L10n.f("dsh-m/2 协议异常：%@", String(describing: message))
         case .notConnected:
-            return "连接未就绪"
+            return L10n.t("连接未就绪")
         case .timeout(let what):
-            return "超时：\(what)"
+            return L10n.f("超时：%@", String(describing: what))
         case .cancelled:
-            return "已取消"
+            return L10n.t("已取消")
         case .rpcError(_, let error):
             return error.message.isEmpty ? error.code : "\(error.code): \(error.message)"
         }

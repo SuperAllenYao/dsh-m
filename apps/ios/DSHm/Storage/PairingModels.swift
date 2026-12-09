@@ -234,7 +234,7 @@ final class CredentialStore {
         NSLog("[DSHm] keychain save status=%d (simulator fallback file used)", status)
         #else
         guard status == errSecSuccess else {
-            throw LinkError.transport("Keychain 写入失败 (OSStatus \(status))")
+            throw LinkError.transport(L10n.f("Keychain 写入失败 (OSStatus %lld)", Int(status)))
         }
         #endif
     }

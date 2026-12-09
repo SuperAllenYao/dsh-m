@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { loadAssets } from './assets.js';
 import { CODES, DeployError, toDeployError } from './errors.js';
 import { resolveDataDir } from './home.js';
+import { DEFAULT_LANG, joinList, normalizeLang, tr } from '../i18n.js';
 import {
   buildDoctorCommand,
   buildKeepServerBinaryCommand,
@@ -59,6 +60,15 @@ export const STEP_DEFINITIONS = [
   { id: 'finalize', title: '完成：写入本机隧道配置' },
 ];
 
+/**
+ * Localized copy of {@link STEP_DEFINITIONS}: step titles are server-owned copy,
+ * so a run renders them in the language captured when it started.
+ * @param {unknown} [lang]
+ */
+export function stepDefinitions(lang = DEFAULT_LANG) {
+  return STEP_DEFINITIONS.map((step) => ({ ...step, title: tr(lang, step.title) }));
+}
+
 const HOST_KEY_CONFIRM_TIMEOUT_MS = 5 * 60 * 1000;
 const LOG_RING_LIMIT = 2000;
 const LOG_POLL_LIMIT = 500;
@@ -85,42 +95,42 @@ export function normalizeHostInput(raw) {
  * with `input/invalid` for bad values. Secrets stay only in the returned object
  * (never persisted, never logged).
  */
-export function normalizeInput(raw) {
-  if (raw === null || typeof raw !== 'object') throw new DeployError(CODES.inputInvalid, '缺少部署参数');
+export function normalizeInput(raw, lang = DEFAULT_LANG) {
+  if (raw === null || typeof raw !== 'object') throw new DeployError(CODES.inputInvalid, tr(lang, '缺少部署参数'));
   const host = normalizeHostInput(raw.host ?? raw.address ?? raw.server);
-  if (host.length === 0) throw new DeployError(CODES.inputInvalid, '请填写服务器地址（IP 或域名）');
+  if (host.length === 0) throw new DeployError(CODES.inputInvalid, tr(lang, '请填写服务器地址（IP 或域名）'));
   if (!/^[A-Za-z0-9.:-]+$/u.test(host) || host.length > 253) {
-    throw new DeployError(CODES.inputInvalid, '服务器地址格式不正确：' + host, { hint: '只填 IP 或域名，不要带 https:// 或路径。' });
+    throw new DeployError(CODES.inputInvalid, tr(lang, '服务器地址格式不正确：{host}', { host }), { hint: tr(lang, '只填 IP 或域名，不要带 https:// 或路径。') });
   }
   const sshPort = raw.sshPort === undefined || raw.sshPort === '' ? 22 : Number(raw.sshPort);
-  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw new DeployError(CODES.inputInvalid, 'SSH 端口必须是 1-65535 的整数');
+  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw new DeployError(CODES.inputInvalid, tr(lang, 'SSH 端口必须是 1-65535 的整数'));
   const user = typeof raw.user === 'string' && raw.user.trim().length > 0 ? raw.user.trim() : 'root';
-  if (!/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/u.test(user)) throw new DeployError(CODES.inputInvalid, '登录用户名不合法：' + user);
+  if (!/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/u.test(user)) throw new DeployError(CODES.inputInvalid, tr(lang, '登录用户名不合法：{user}', { user }));
   const auth = raw.auth === 'password' ? 'password' : raw.auth === 'key' ? 'key' : undefined;
-  if (auth === undefined) throw new DeployError(CODES.inputInvalid, '请选择认证方式（私钥文件或密码）');
+  if (auth === undefined) throw new DeployError(CODES.inputInvalid, tr(lang, '请选择认证方式（私钥文件或密码）'));
   let privateKey;
   let password;
   if (auth === 'key') {
     privateKey = typeof raw.privateKey === 'string' ? raw.privateKey : '';
     if (!privateKey.includes('PRIVATE KEY-----')) {
-      throw new DeployError(CODES.inputInvalid, '私钥文件内容无效', { hint: '请选择 OpenSSH / PEM 私钥文件（id_ed25519、id_rsa 等）。' });
+      throw new DeployError(CODES.inputInvalid, tr(lang, '私钥文件内容无效'), { hint: tr(lang, '请选择 OpenSSH / PEM 私钥文件（id_ed25519、id_rsa 等）。') });
     }
   } else {
     password = typeof raw.password === 'string' ? raw.password : '';
-    if (password.length === 0) throw new DeployError(CODES.inputInvalid, '请输入 SSH 密码');
+    if (password.length === 0) throw new DeployError(CODES.inputInvalid, tr(lang, '请输入 SSH 密码'));
   }
   const controlPort = raw.controlPort === undefined || raw.controlPort === '' || raw.controlPort === 0 || raw.controlPort === null ? undefined : Number(raw.controlPort);
   if (controlPort !== undefined && (!Number.isInteger(controlPort) || controlPort < 1 || controlPort > 65535)) {
-    throw new DeployError(CODES.inputInvalid, '控制端口必须是 1-65535 的整数（留空自动选择）');
+    throw new DeployError(CODES.inputInvalid, tr(lang, '控制端口必须是 1-65535 的整数（留空自动选择）'));
   }
   let bridgeRange;
   if (typeof raw.bridgeRange === 'string' && raw.bridgeRange.trim().length > 0) {
     bridgeRange = raw.bridgeRange.trim();
-    if (!/^\d{2,5}-\d{2,5}$/u.test(bridgeRange)) throw new DeployError(CODES.inputInvalid, 'bridge 端口段格式应为 start-end，例如 30000-30009');
+    if (!/^\d{2,5}-\d{2,5}$/u.test(bridgeRange)) throw new DeployError(CODES.inputInvalid, tr(lang, 'bridge 端口段格式应为 start-end，例如 30000-30009'));
   }
   const installDir = typeof raw.installDir === 'string' && raw.installDir.trim().length > 0 ? raw.installDir.trim() : DEFAULT_BIN_DIR;
   if (!/^\/[A-Za-z0-9._/-]+$/u.test(installDir) || installDir.includes('..')) {
-    throw new DeployError(CODES.inputInvalid, '安装目录必须是绝对路径且不含空格：' + installDir);
+    throw new DeployError(CODES.inputInvalid, tr(lang, '安装目录必须是绝对路径且不含空格：{dir}', { dir: installDir }));
   }
   return {
     host,
@@ -159,8 +169,9 @@ export function publicInput(input) {
 }
 
 /** Default transport factory: real ssh/scp with plugin-private known_hosts. */
-function defaultTransportFactory({ input, workDir, knownHostsFile, log, masker }) {
+function defaultTransportFactory({ input, workDir, knownHostsFile, log, masker, lang }) {
   const transport = new SshTransport({
+    lang,
     host: input.host,
     port: input.sshPort,
     user: input.user,
@@ -223,25 +234,26 @@ export class DeployEngine {
  * @param {Record<string, any>} body
  * @returns {Promise<{ok: boolean, data?: any, error?: string, message?: string}>}
  */
-  async handleAction(body) {
+  async handleAction(body, options = {}) {
+    const lang = options?.lang;
     const action = typeof body?.action === 'string' ? body.action : '';
     switch (action) {
       case 'env':
         return { ok: true, data: this.envPayload() };
       case 'start':
-        return this.start(body.input ?? body);
+        return this.start(body.input ?? body, lang);
       case 'status':
-        return { ok: true, data: this.status({ deployId: body.deployId, since: body.since }) };
+        return { ok: true, data: this.status({ deployId: body.deployId, since: body.since }, lang) };
       case 'last':
         return { ok: true, data: this.lastPayload() };
       case 'confirm':
-        return this.confirm({ deployId: body.deployId, fingerprint: body.fingerprint, acceptNew: body.acceptNew === true });
+        return this.confirm({ deployId: body.deployId, fingerprint: body.fingerprint, acceptNew: body.acceptNew === true }, lang);
       case 'cancel':
-        return this.cancel({ deployId: body.deployId });
+        return this.cancel({ deployId: body.deployId }, lang);
       case 'forgetHost':
-        return this.forgetHost({ host: body.host, sshPort: body.sshPort });
+        return this.forgetHost({ host: body.host, sshPort: body.sshPort }, lang);
       case 'tunnel.activate':
-        return await this.activatePersistedTunnel(body);
+        return await this.activatePersistedTunnel(body, { lang });
       case 'tunnel.status':
         return { ok: true, data: { tunnel: this.tunnelStatus() ?? null } };
       default:
@@ -287,13 +299,13 @@ export class DeployEngine {
   }
 
  /** Start one deploy attempt. Returns the deploy id immediately. */
-  start(rawInput) {
+  start(rawInput, lang = DEFAULT_LANG) {
     if (this.active !== undefined && this.active.done !== true) {
-      return { ok: false, error: CODES.deployBusy, message: '已有部署在进行中，请先等待完成或取消' };
+      return { ok: false, error: CODES.deployBusy, message: tr(lang, '已有部署在进行中，请先等待完成或取消') };
     }
     let input;
     try {
-      input = normalizeInput(rawInput);
+      input = normalizeInput(rawInput, lang);
     } catch (error) {
       return { ok: false, error: error.code ?? CODES.inputInvalid, message: error.message };
     }
@@ -304,10 +316,11 @@ export class DeployEngine {
  /** @type {DeployRun} */
     const run = {
       id,
+      lang: normalizeLang(lang),
       state: 'starting',
       createdAt: this.now(),
       updatedAt: this.now(),
-      steps: STEP_DEFINITIONS.map((step) => ({ ...step, status: 'pending' })),
+      steps: stepDefinitions(lang).map((step) => ({ ...step, status: 'pending' })),
       logs: [],
       seq: 0,
       input,
@@ -330,19 +343,19 @@ export class DeployEngine {
       run.error = toDeployError(error).toJSON();
       run.state = 'failed';
       run.done = true;
-      this.logRun(run, 'error', '内部错误: ' + String(error?.stack ?? error));
+      this.logRun(run, 'error', tr(run.lang, '内部错误: {error}', { error: String(error?.stack ?? error) }));
       this.finish(run);
     });
     return { ok: true, data: { deployId: id } };
   }
 
  /** Poll snapshot. `since` is the last log seq the client has seen. */
-  status({ deployId, since } = {}) {
+  status({ deployId, since } = {}, lang = DEFAULT_LANG) {
     const run = this.active !== undefined && (deployId === undefined || deployId === this.active.id) ? this.active : undefined;
     if (run === undefined) {
       const persisted = this.lastPayload();
       if (persisted !== undefined && (deployId === undefined || deployId === persisted.deployId)) return { ...persisted, active: false };
-      return { deployId, state: 'idle', steps: STEP_DEFINITIONS.map((step) => ({ ...step, status: 'pending' })), logs: [], cursor: 0, active: false };
+      return { deployId, state: 'idle', steps: stepDefinitions(lang).map((step) => ({ ...step, status: 'pending' })), logs: [], cursor: 0, active: false };
     }
     const requested = Number.isFinite(Number(since)) ? Math.max(0, Number(since)) : 0;
     const logs = run.logs.filter((entry) => entry.seq > requested).slice(-LOG_POLL_LIMIT);
@@ -364,13 +377,13 @@ export class DeployEngine {
   }
 
  /** Resume a paused host-fingerprint confirmation. */
-  confirm({ deployId, fingerprint, acceptNew = false } = {}) {
+  confirm({ deployId, fingerprint, acceptNew = false } = {}, lang = DEFAULT_LANG) {
     const run = this.active;
-    if (run === undefined || run.done === true) return { ok: false, error: 'deploy/not-running', message: '没有进行中的部署' };
-    if (deployId !== undefined && deployId !== run.id) return { ok: false, error: 'deploy/not-running', message: '部署 id 不匹配' };
-    if (run.waiting === undefined || run.prompt?.kind !== 'host-fingerprint') return { ok: false, error: 'deploy/no-prompt', message: '当前没有等待确认的主机指纹' };
+    if (run === undefined || run.done === true) return { ok: false, error: 'deploy/not-running', message: tr(lang, '没有进行中的部署') };
+    if (deployId !== undefined && deployId !== run.id) return { ok: false, error: 'deploy/not-running', message: tr(lang, '部署 id 不匹配') };
+    if (run.waiting === undefined || run.prompt?.kind !== 'host-fingerprint') return { ok: false, error: 'deploy/no-prompt', message: tr(lang, '当前没有等待确认的主机指纹') };
     if (typeof fingerprint === 'string' && fingerprint.length > 0 && fingerprint !== run.prompt.fingerprint) {
-      return { ok: false, error: CODES.sshHostKeyMismatch, message: '确认的指纹与扫描结果不一致' };
+      return { ok: false, error: CODES.sshHostKeyMismatch, message: tr(lang, '确认的指纹与扫描结果不一致') };
     }
     const waiting = run.waiting;
     run.waiting = undefined;
@@ -381,25 +394,25 @@ export class DeployEngine {
   }
 
  /** Cancel the active deploy (rolls back what was created). */
-  cancel({ deployId } = {}) {
+  cancel({ deployId } = {}, lang = DEFAULT_LANG) {
     const run = this.active;
-    if (run === undefined || run.done === true) return { ok: false, error: 'deploy/not-running', message: '没有进行中的部署' };
-    if (deployId !== undefined && deployId !== run.id) return { ok: false, error: 'deploy/not-running', message: '部署 id 不匹配' };
+    if (run === undefined || run.done === true) return { ok: false, error: 'deploy/not-running', message: tr(lang, '没有进行中的部署') };
+    if (deployId !== undefined && deployId !== run.id) return { ok: false, error: 'deploy/not-running', message: tr(lang, '部署 id 不匹配') };
     run.cancelled = true;
-    this.logRun(run, 'warn', '收到取消请求，正在停止后续步骤…');
+    this.logRun(run, 'warn', tr(run.lang, '收到取消请求，正在停止后续步骤…'));
     if (run.waiting !== undefined) {
       const waiting = run.waiting;
       run.waiting = undefined;
       run.prompt = undefined;
-      waiting.reject(new DeployError(CODES.deployCancelled, '部署已取消'));
+      waiting.reject(new DeployError(CODES.deployCancelled, tr(run.lang, '部署已取消')));
     }
     return { ok: true, data: { deployId: run.id } };
   }
 
  /** Remove the stored host key for a server (after a legitimate reinstall). */
-  forgetHost({ host, sshPort } = {}) {
+  forgetHost({ host, sshPort } = {}, lang = DEFAULT_LANG) {
     const normalized = normalizeHostInput(host ?? '');
-    if (normalized.length === 0) return { ok: false, error: CODES.inputInvalid, message: '缺少服务器地址' };
+    if (normalized.length === 0) return { ok: false, error: CODES.inputInvalid, message: tr(lang, '缺少服务器地址') };
     const port = Number.isInteger(Number(sshPort)) ? Number(sshPort) : 22;
     const removed = forgetKnownHostKey(this.paths.knownHostsFile, normalized, port);
     return { ok: true, data: { removed, host: normalized, knownHostsFile: this.paths.knownHostsFile } };
@@ -442,7 +455,7 @@ export class DeployEngine {
         };
         run.state = 'done';
         run.done = true;
-        this.logRun(run, 'info', 'dry-run 完成：预检与规划通过，未对服务器做任何修改');
+        this.logRun(run, 'info', tr(run.lang, 'dry-run 完成：预检与规划通过，未对服务器做任何修改'));
         this.finish(run);
         return;
       }
@@ -455,7 +468,7 @@ export class DeployEngine {
       await this.stepFinalize(run, plan, installed, facts);
       run.state = 'done';
       run.done = true;
-      this.logRun(run, 'info', '✅ 部署完成：App 服务器配置已生成，本机 tunnel 配置已写入（重载插件后启用公网隧道）');
+      this.logRun(run, 'info', tr(run.lang, '✅ 部署完成：App 服务器配置已生成，本机 tunnel 配置已写入（重载插件后启用公网隧道）'));
       this.finish(run);
     } catch (error) {
       await this.fail(run, error);
@@ -466,8 +479,14 @@ export class DeployEngine {
   async stepPrecheck(run) {
     this.setStep(run, 'precheck', 'running');
     run.state = 'running';
-    this.logRun(run, 'info', '连接 ' + run.input.user + '@' + run.input.host + ':' + String(run.input.sshPort) + '（认证：' + (run.input.auth === 'password' ? '密码（仅内存）' : '私钥文件') + '）');
+    this.logRun(run, 'info', tr(run.lang, '连接 {user}@{host}:{port}（认证：{auth}）', {
+      user: run.input.user,
+      host: run.input.host,
+      port: String(run.input.sshPort),
+      auth: tr(run.lang, run.input.auth === 'password' ? '密码（仅内存）' : '私钥文件'),
+    }));
     const transport = this.transportFactory({
+      lang: run.lang,
       input: run.input,
       workDir: run.workDir,
       knownHostsFile: this.paths.knownHostsFile,
@@ -482,13 +501,16 @@ export class DeployEngine {
       throw toDeployError(error, CODES.sshUnreachable);
     }
     if (scan.status === 'mismatch' && run.input.acceptNewHostKey !== true) {
-      throw new DeployError(CODES.sshHostKeyMismatch, '服务器主机指纹与上次部署记录不一致', {
-        hint: '如果服务器刚重装/换过 SSH 主机密钥，请重新发起部署并勾选「信任新指纹」；否则可能存在中间人攻击，请停止。',
-        detail: '记录指纹: ' + String(scan.knownFingerprints?.join(', ')) + ' / 本次指纹: ' + String(scan.fingerprint),
+      throw new DeployError(CODES.sshHostKeyMismatch, tr(run.lang, '服务器主机指纹与上次部署记录不一致'), {
+        hint: tr(run.lang, '如果服务器刚重装/换过 SSH 主机密钥，请重新发起部署并勾选「信任新指纹」；否则可能存在中间人攻击，请停止。'),
+        detail: tr(run.lang, '记录指纹: {known} / 本次指纹: {current}', {
+          known: String(scan.knownFingerprints?.join(', ')),
+          current: String(scan.fingerprint),
+        }),
       });
     }
     if (scan.status === 'trusted') {
-      this.logRun(run, 'info', '主机指纹已信任: ' + String(scan.fingerprint));
+      this.logRun(run, 'info', tr(run.lang, '主机指纹已信任: {fingerprint}', { fingerprint: String(scan.fingerprint) }));
     } else {
       run.prompt = {
         kind: 'host-fingerprint',
@@ -501,19 +523,19 @@ export class DeployEngine {
         knownFingerprints: scan.knownFingerprints,
       };
       run.state = 'waiting-host-key';
-      this.logRun(run, 'warn', '首次连接该服务器：请核对主机指纹后确认（' + String(scan.candidates[0]?.fingerprint) + '）');
+      this.logRun(run, 'warn', tr(run.lang, '首次连接该服务器：请核对主机指纹后确认（{fingerprint}）', { fingerprint: String(scan.candidates[0]?.fingerprint) }));
       await this.waitForFingerprint(run);
       this.checkCancelled(run);
       const acceptNew = scan.status === 'mismatch';
       transport.trustHostKey({ ...scan.candidates[0], hostPart: scan.hostPart }, { acceptNew });
-      this.logRun(run, 'info', '已把主机指纹写入插件私有 known_hosts（未改动 ~/.ssh/known_hosts）');
+      this.logRun(run, 'info', tr(run.lang, '已把主机指纹写入插件私有 known_hosts（未改动 ~/.ssh/known_hosts）'));
     }
     run.state = 'running';
  // Prove the credential actually works before touching anything.
-    const idResult = await transport.exec('id -u; id -un', { label: 'SSH 连通性/认证检查', allowFailure: true });
-    if (idResult.code !== 0) throw transport.classifyFailure(idResult, 'SSH 认证检查');
-    this.logRun(run, 'info', 'SSH 认证成功（' + idResult.stdout.trim().replace(/\n/gu, ' / ') + '）');
-    this.setStep(run, 'precheck', 'ok', '指纹 ' + String(scan.candidates[0]?.fingerprint));
+    const idResult = await transport.exec('id -u; id -un', { label: tr(run.lang, 'SSH 连通性/认证检查'), allowFailure: true });
+    if (idResult.code !== 0) throw transport.classifyFailure(idResult, tr(run.lang, 'SSH 认证检查'));
+    this.logRun(run, 'info', tr(run.lang, 'SSH 认证成功（{identity}）', { identity: idResult.stdout.trim().replace(/\n/gu, ' / ') }));
+    this.setStep(run, 'precheck', 'ok', tr(run.lang, '指纹 {fingerprint}', { fingerprint: String(scan.candidates[0]?.fingerprint) }));
   }
 
  /** Wait until the user confirms the shown fingerprint (or cancel/timeout). */
@@ -525,7 +547,7 @@ export class DeployEngine {
         settled = true;
         run.waiting = undefined;
         run.prompt = undefined;
-        reject(new DeployError(CODES.deployTimeout, '等待主机指纹确认超时（5 分钟）', { hint: '重新发起部署并确认服务器主机指纹。' }));
+        reject(new DeployError(CODES.deployTimeout, tr(run.lang, '等待主机指纹确认超时（5 分钟）'), { hint: tr(run.lang, '重新发起部署并确认服务器主机指纹。') }));
       }, this.hostKeyTimeoutMs);
       run.waiting = {
         resolve: (value) => {
@@ -550,9 +572,9 @@ export class DeployEngine {
   async stepDiscover(run) {
     this.setStep(run, 'discover', 'running');
     const transport = run.transport;
-    this.logRun(run, 'info', '读取服务器系统信息（只读，不会修改任何服务）');
-    const result = await transport.exec(PREFLIGHT_SCRIPT, { label: '预检：系统/端口/已有服务', timeoutMs: 60_000, allowFailure: true });
-    if (result.code !== 0) throw transport.classifyFailure(result, '预检');
+    this.logRun(run, 'info', tr(run.lang, '读取服务器系统信息（只读，不会修改任何服务）'));
+    const result = await transport.exec(PREFLIGHT_SCRIPT, { label: tr(run.lang, '预检：系统/端口/已有服务'), timeoutMs: 60_000, allowFailure: true });
+    if (result.code !== 0) throw transport.classifyFailure(result, tr(run.lang, '预检'));
     const facts = parsePreflightOutput(result.stdout);
     facts.existingRelay = { ...facts.existingRelay };
     run.facts = facts;
@@ -560,26 +582,30 @@ export class DeployEngine {
     this.logRun(
       run,
       'info',
-      '系统: ' + String(facts.os?.PRETTY_NAME ?? facts.unameS) + ' · 架构 ' + String(facts.unameM) + ' · 内存 ' + String(facts.memoryMb ?? '?') + 'MB · 磁盘可用 ' +
-        String(facts.diskAvailableKb === undefined ? '?' : Math.floor(facts.diskAvailableKb / 1024)) + 'MB',
+      tr(run.lang, '系统: {os} · 架构 {arch} · 内存 {memory}MB · 磁盘可用 {disk}MB', {
+        os: String(facts.os?.PRETTY_NAME ?? facts.unameS),
+        arch: String(facts.unameM),
+        memory: String(facts.memoryMb ?? '?'),
+        disk: String(facts.diskAvailableKb === undefined ? '?' : Math.floor(facts.diskAvailableKb / 1024)),
+      }),
     );
     this.logRun(
       run,
       'info',
-      '发现: ' + this.describeDiscoveredRelay(run.facts.existingRelay),
+      tr(run.lang, '发现: {relay}', { relay: this.describeDiscoveredRelay(run.facts.existingRelay, run.lang) }),
     );
     try {
       // DEF-018: the snapshot script's stdout is machine input (200+ lines of unit/port//etc
       // names) — do not echo it into the user-visible log; log one summary line instead.
-      const snapshot = await transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性基线快照', timeoutMs: 30_000, allowFailure: true, quiet: true });
+      const snapshot = await transport.exec(SNAPSHOT_SCRIPT, { label: tr(run.lang, '非破坏性基线快照'), timeoutMs: 30_000, allowFailure: true, quiet: true });
       run.snapshotBefore = snapshot.code === 0 ? parseSnapshotOutput(snapshot.stdout) : { units: [], ports: [], etc: [], root: [] };
       this.logRun(run, snapshot.code === 0 ? 'info' : 'warn', snapshot.code === 0
-        ? '非破坏性基线已记录：' + describeSnapshot(run.snapshotBefore)
-        : '非破坏性基线快照失败（退出码 ' + String(snapshot.code) + '），完成步将无法对比');
+        ? tr(run.lang, '非破坏性基线已记录：{summary}', { summary: describeSnapshot(run.snapshotBefore, run.lang) })
+        : tr(run.lang, '非破坏性基线快照失败（退出码 {code}），完成步将无法对比', { code: String(snapshot.code) }));
     } catch {
       run.snapshotBefore = { units: [], ports: [], etc: [], root: [] };
     }
-    this.setStep(run, 'discover', 'ok', this.discoverStepDetail(run.facts));
+    this.setStep(run, 'discover', 'ok', this.discoverStepDetail(run.facts, run.lang));
     return run.facts;
   }
 
@@ -588,13 +614,13 @@ export class DeployEngine {
  */
   stepPlan(run, facts) {
     this.setStep(run, 'plan', 'running');
-    const assessment = assessPreflight({ facts, input: run.input, assets: this.assets });
+    const assessment = assessPreflight({ facts, input: run.input, assets: this.assets, lang: run.lang });
     for (const warning of assessment.warnings) this.logRun(run, 'warn', warning);
     const firstError = firstDeployError(assessment.errors);
     if (firstError !== undefined) throw firstError;
     const plan = assessment.plan;
     run.plan = plan;
-    const binary = this.assets.binary(assessment.target);
+    const binary = this.assets.binary(assessment.target, run.lang);
     if (binary.ok !== true) throw new DeployError(CODES.relayBinaryMissing, binary.error);
     run.binary = binary;
     run.layout = buildRemoteLayout({
@@ -604,8 +630,8 @@ export class DeployEngine {
       dataDir: DEFAULT_DATA_DIR,
       unitPath: DEFAULT_UNIT_PATH,
     });
-    this.logRun(run, 'info', '方案: ' + this.describePlan(plan, assessment, binary));
-    this.setStep(run, 'plan', 'ok', this.planStepDetail(plan, assessment));
+    this.logRun(run, 'info', tr(run.lang, '方案: {plan}', { plan: this.describePlan(plan, assessment, binary, run.lang) }));
+    this.setStep(run, 'plan', 'ok', this.planStepDetail(plan, assessment, run.lang));
     return plan;
   }
 
@@ -615,12 +641,12 @@ export class DeployEngine {
    * 调用方：stepDiscover 日志；真值：发现阶段 facts.existingRelay（relayVersion 行、@@relayhealth 的 hosts）。
    * @param {any} existing
    */
-  describeDiscoveredRelay(existing) {
-    if (existing?.installed !== true) return '未发现中转服务 → 全新部署';
-    const state = existing.active ? '运行中' : '未运行';
-    const version = typeof existing.version === 'string' ? 'v' + existing.version : '版本未知';
-    const online = typeof existing.health?.hosts === 'number' ? '· 已接入 ' + String(existing.health.hosts) + ' 台 Mac' : '';
-    return '发现现有中转服务 ' + version + '（' + state + '）' + online;
+  describeDiscoveredRelay(existing, lang = DEFAULT_LANG) {
+    if (existing?.installed !== true) return tr(lang, '未发现中转服务 → 全新部署');
+    const state = tr(lang, existing.active ? '运行中' : '未运行');
+    const version = typeof existing.version === 'string' ? 'v' + existing.version : tr(lang, '版本未知');
+    const online = typeof existing.health?.hosts === 'number' ? tr(lang, '· 已接入 {count} 台 Mac', { count: String(existing.health.hosts) }) : '';
+    return tr(lang, '发现现有中转服务 {version}（{state}）{online}', { version, state, online });
   }
 
   /**
@@ -628,19 +654,19 @@ export class DeployEngine {
    * 调用方：stepPlan 日志；真值：plan.kind / controlPort / bridgePorts 与 assessment 的版本号。
    * @param {any} plan @param {any} assessment @param {any} binary
    */
-  describePlan(plan, assessment, binary) {
+  describePlan(plan, assessment, binary, lang = DEFAULT_LANG) {
     // DEF-017: an address update is a join-kind plan whose `addressUpdate.pending`
     // is set separately — describe the UPDATE first, in the same words as the plan
     // step row, so the log never says 「不改动服务器」 about a re-init + restart.
     if (plan.addressUpdate?.pending === true) {
-      return this.planStepDetail(plan, assessment) + ' · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
+      return tr(lang, '{detail} · 控制端口 {port} · bridge {bridge}', { detail: this.planStepDetail(plan, assessment, lang), port: String(plan.controlPort), bridge: String(plan.bridgePorts) });
     }
-    const ports = ' · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
-    const target = ' · 二进制 ' + String(assessment.target) + ' (' + String(binary.sha256).slice(0, 12) + '…)';
-    if (plan.kind === 'fresh') return '全新部署' + ports + target;
-    if (plan.kind === 'upgrade') return '本机 v' + String(assessment.localVersion) + ' 较新 → 升级服务器（服务会重启，已接入的 Mac 会短暂重连）' + ports + target;
-    if (plan.kind === 'keep') return '服务器版本更新，保持不动 · 本机直接接入' + ports;
-    return '本机直接接入现有服务，不改动服务器' + ports;
+    const ports = tr(lang, ' · 控制端口 {port} · bridge {bridge}', { port: String(plan.controlPort), bridge: String(plan.bridgePorts) });
+    const target = tr(lang, ' · 二进制 {target} ({sha}…)', { target: String(assessment.target), sha: String(binary.sha256).slice(0, 12) });
+    if (plan.kind === 'fresh') return tr(lang, '全新部署') + ports + target;
+    if (plan.kind === 'upgrade') return tr(lang, '本机 v{version} 较新 → 升级服务器（服务会重启，已接入的 Mac 会短暂重连）', { version: String(assessment.localVersion) }) + ports + target;
+    if (plan.kind === 'keep') return tr(lang, '服务器版本更新，保持不动 · 本机直接接入') + ports;
+    return tr(lang, '本机直接接入现有服务，不改动服务器') + ports;
   }
 
   /**
@@ -649,14 +675,14 @@ export class DeployEngine {
    * 调用方：stepPlan；真值：plan.kind / plan.controlPort / assessment 版本 / plan.addressUpdate。
    * @param {any} plan @param {any} assessment
    */
-  planStepDetail(plan, assessment) {
+  planStepDetail(plan, assessment, lang = DEFAULT_LANG) {
     if (plan.addressUpdate?.pending === true) {
-      return '更新对外地址 ' + String(plan.addressUpdate.from ?? '') + ' → ' + String(plan.addressUpdate.to) + '（重新生成证书与 secret，relay 会重启）';
+      return tr(lang, '更新对外地址 {from} → {to}（重新生成证书与 secret，relay 会重启）', { from: String(plan.addressUpdate.from ?? ''), to: String(plan.addressUpdate.to) });
     }
-    if (plan.kind === 'fresh') return '全新部署 · 控制端口 ' + String(plan.controlPort) + ' · bridge ' + String(plan.bridgePorts);
-    if (plan.kind === 'upgrade') return '本机 v' + String(assessment.localVersion) + ' 较新 → 升级服务器（服务会重启，已接入的 Mac 会短暂重连）';
-    if (plan.kind === 'keep') return '服务器版本更新，保持不动 · 本机直接接入';
-    return '本机直接接入现有服务，不改动服务器';
+    if (plan.kind === 'fresh') return tr(lang, '全新部署 · 控制端口 {port} · bridge {bridge}', { port: String(plan.controlPort), bridge: String(plan.bridgePorts) });
+    if (plan.kind === 'upgrade') return tr(lang, '本机 v{version} 较新 → 升级服务器（服务会重启，已接入的 Mac 会短暂重连）', { version: String(assessment.localVersion) });
+    if (plan.kind === 'keep') return tr(lang, '服务器版本更新，保持不动 · 本机直接接入');
+    return tr(lang, '本机直接接入现有服务，不改动服务器');
   }
 
   /**
@@ -665,10 +691,10 @@ export class DeployEngine {
    * 调用方：stepDiscover；真值：facts.existingRelay（installed / version / health.hosts）与 facts.unameM。
    * @param {any} facts
    */
-  discoverStepDetail(facts) {
+  discoverStepDetail(facts, lang = DEFAULT_LANG) {
     const existing = facts?.existingRelay;
-    if (existing?.installed !== true) return '架构 linux-' + String(facts?.unameM ?? '');
-    return this.describeDiscoveredRelay(existing);
+    if (existing?.installed !== true) return tr(lang, '架构 linux-{arch}', { arch: String(facts?.unameM ?? '') });
+    return this.describeDiscoveredRelay(existing, lang);
   }
 
  /** @param {DeployRun} run @param {any} plan
@@ -677,15 +703,17 @@ export class DeployEngine {
   async stepUpload(run, plan) {
     if (plan.skipUpload === true) {
       // join / keep: the server already runs the same (or a newer) binary — nothing to push.
-      const reason = plan.kind === 'keep' ? '服务器版本更新，无需上传' : '版本一致，无需上传';
-      this.setStep(run, 'upload', 'skipped', '跳过 · ' + reason);
-      this.logRun(run, 'info', '跳过上传：' + reason + '，服务器上的文件不改动');
+      const reason = tr(run.lang, plan.kind === 'keep' ? '服务器版本更新，无需上传' : '版本一致，无需上传');
+      this.setStep(run, 'upload', 'skipped', tr(run.lang, '跳过 · {reason}', { reason }));
+      this.logRun(run, 'info', tr(run.lang, '跳过上传：{reason}，服务器上的文件不改动', { reason }));
       return;
     }
     this.setStep(run, 'upload', 'running');
     const transport = run.transport;
-    this.logRun(run, 'info', '上传 relay 二进制（' + String(Math.round((run.binary.size ?? 0) / 1024)) + 'KB）与安装脚本到 ' + run.layout.tmpDir);
+    const size = String(Math.round((run.binary.size ?? 0) / 1024));
+    this.logRun(run, 'info', tr(run.lang, '上传 relay 二进制（{size}KB）与安装脚本到 {dir}', { size, dir: run.layout.tmpDir }));
     await pushBundle({
+      lang: run.lang,
       transport,
       layout: run.layout,
       binaryPath: run.binary.path,
@@ -693,7 +721,7 @@ export class DeployEngine {
       installScriptPath: this.assets.installScriptPath,
       unitPath: this.assets.unitPath,
     });
-    this.setStep(run, 'upload', 'ok', '中转服务 v' + String(this.assets.version ?? '') + ' 已上传 · sha256 校验通过');
+    this.setStep(run, 'upload', 'ok', tr(run.lang, '中转服务 v{version} 已上传 · sha256 校验通过', { version: String(this.assets.version ?? '') }));
   }
 
  /** @param {DeployRun} run @param {any} plan
@@ -714,24 +742,24 @@ export class DeployEngine {
     const reinit = plan.addressUpdate?.pending === true;
     if (reinit) {
       await this.snapshotForAddressUpdate(run, plan);
-      this.logRun(run, 'warn', '更新对外地址：重新生成 relay 证书与 secret（pin 变化，所有手机需重新扫码服务器配置，其它 Mac 需更新配置）');
+      this.logRun(run, 'warn', tr(run.lang, '更新对外地址：重新生成 relay 证书与 secret（pin 变化，所有手机需重新扫码服务器配置，其它 Mac 需更新配置）'));
     }
     if (plan.keepServerBinary === true) {
       // Server runs a NEWER binary and the user only asked for an address change:
       // hand install.sh the server's own binary so the reinit cannot downgrade it (AC-33).
-      await run.transport.execRoot(buildKeepServerBinaryCommand(run.layout), { label: '沿用服务器上更新的 relay 二进制（不降级）', timeoutMs: 20_000 });
-      this.logRun(run, 'info', '服务器版本更新：沿用服务器上的二进制，不降级');
+      await run.transport.execRoot(buildKeepServerBinaryCommand(run.layout), { label: tr(run.lang, '沿用服务器上更新的 relay 二进制（不降级）'), timeoutMs: 20_000 });
+      this.logRun(run, 'info', tr(run.lang, '服务器版本更新：沿用服务器上的二进制，不降级'));
     }
     run.installAttempted = true;
-    const installed = await runRemoteInstaller({ transport: run.transport, layout: run.layout, input: run.input, plan, forceReinit: reinit });
+    const installed = await runRemoteInstaller({ lang: run.lang, transport: run.transport, layout: run.layout, input: run.input, plan, forceReinit: reinit });
     if (installed.code !== 0 || installed.summary === undefined || installed.summary.ok !== true) {
       const tail = String(installed.stderr ?? '')
         .split('\n')
         .filter((line) => line.trim().length > 0)
         .slice(-6)
         .join(' | ');
-      throw new DeployError(CODES.relayInstallFailed, '服务器端安装脚本执行失败（退出码 ' + String(installed.code) + '）', {
-        hint: '安装脚本会回滚本次新建的资源；查看下方安装日志定位原因（端口占用/权限/磁盘）。',
+      throw new DeployError(CODES.relayInstallFailed, tr(run.lang, '服务器端安装脚本执行失败（退出码 {code}）', { code: String(installed.code) }), {
+        hint: tr(run.lang, '安装脚本会回滚本次新建的资源；查看下方安装日志定位原因（端口占用/权限/磁盘）。'),
         detail: run.masker.mask(tail).slice(0, 1000),
       });
     }
@@ -740,22 +768,27 @@ export class DeployEngine {
     this.logRun(
       run,
       'info',
-      '安装完成: mode=' + String(installed.summary.mode) + ' action=' + String(installed.summary.action) + ' restarted=' + String(installed.summary.restarted) + ' version=' + String(installed.summary.version),
+      tr(run.lang, '安装完成: mode={mode} action={action} restarted={restarted} version={version}', {
+        mode: String(installed.summary.mode),
+        action: String(installed.summary.action),
+        restarted: String(installed.summary.restarted),
+        version: String(installed.summary.version),
+      }),
     );
  // Collect the relay secret (needed for the Mac tunnel config) without ever
  // logging it. Fresh: the init JSON in the summary; upgrade: existing file.
     let secret = typeof installed.summary.init?.secret === 'string' ? installed.summary.init.secret : undefined;
     if (secret === undefined) {
-      const read = await run.transport.execRoot('cat ' + JSON.stringify(run.layout.dataDir + '/relay.secret'), { label: '读取服务器上的 relay secret', sensitive: true, allowFailure: true, timeoutMs: 20_000 });
+      const read = await run.transport.execRoot('cat ' + JSON.stringify(run.layout.dataDir + '/relay.secret'), { label: tr(run.lang, '读取服务器上的 relay secret'), sensitive: true, allowFailure: true, timeoutMs: 20_000 });
       if (read.code === 0 && read.stdout.trim().length >= 16) secret = read.stdout.trim();
     }
     if (typeof secret !== 'string' || secret.length < 16) {
-      throw new DeployError(CODES.relayInstallFailed, '无法从服务器读取 relay secret，无法生成本机隧道配置', { hint: '确认 /var/lib/dshm-relay/relay.secret 存在且 root 可读。' });
+      throw new DeployError(CODES.relayInstallFailed, tr(run.lang, '无法从服务器读取 relay secret，无法生成本机隧道配置'), { hint: tr(run.lang, '确认 /var/lib/dshm-relay/relay.secret 存在且 root 可读。') });
     }
     run.masker.add(secret);
     run.secret = secret;
     const pin = String(installed.summary.pin ?? '');
-    if (pin.length === 0) throw new DeployError(CODES.relayHealthFailed, '安装摘要缺少证书 pin');
+    if (pin.length === 0) throw new DeployError(CODES.relayHealthFailed, tr(run.lang, '安装摘要缺少证书 pin'));
     const publicHost = plan.publicHost ?? run.input.host;
     const controlOrigin = String(installed.summary.controlOrigin ?? 'https://' + publicHost + ':' + String(plan.controlPort));
     const appConfig = String(installed.summary.appConfig ?? '') || 'dshm-relay://' + publicHost + ':' + String(plan.controlPort) + '?pin=' + pin + '&v=1';
@@ -797,10 +830,18 @@ export class DeployEngine {
    * 调用方：stepInstall；真值：install.sh 摘要的 restarted/version、plan.addressUpdate。
    */
   installStepDetail(run, plan, summary) {
-    if (plan.addressUpdate?.pending === true) return '对外地址已更新为 ' + String(plan.publicHost) + ' · relay 已重启';
+    if (plan.addressUpdate?.pending === true) return tr(run.lang, '对外地址已更新为 {host} · relay 已重启', { host: String(plan.publicHost) });
     const restarted = summary.restarted === 1 || run.addressUpdate?.restarted === true;
-    if (plan.kind === 'upgrade') return '安装完成 · relay v' + String(summary.version ?? '') + (restarted ? ' · 已重启（其它 Mac 自动重连）' : ' · 未重启');
-    return '安装完成 · relay v' + String(summary.version ?? '') + (restarted ? ' · 已启动' : ' · 未重启');
+    if (plan.kind === 'upgrade') {
+      return tr(run.lang, '安装完成 · relay v{version}{restart}', {
+        version: String(summary.version ?? ''),
+        restart: tr(run.lang, restarted ? ' · 已重启（其它 Mac 自动重连）' : ' · 未重启'),
+      });
+    }
+    return tr(run.lang, '安装完成 · relay v{version}{restart}', {
+      version: String(summary.version ?? ''),
+      restart: tr(run.lang, restarted ? ' · 已启动' : ' · 未重启'),
+    });
   }
 
   /**
@@ -815,27 +856,30 @@ export class DeployEngine {
   async snapshotForAddressUpdate(run, plan) {
     const snapshotDir = snapshotDirName({ id: run.id, now: this.now });
     run.addressUpdate = { requested: true, pending: true, from: plan.addressUpdate.from, to: plan.addressUpdate.to, snapshotDir, previousPin: undefined };
-    const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: '读取当前 relay 证书 pin（更新前）', timeoutMs: 20_000, allowFailure: true });
+    const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: tr(run.lang, '读取当前 relay 证书 pin（更新前）'), timeoutMs: 20_000, allowFailure: true });
     // DEF-012: the pin is read from doctor's output, not gated on its exit code — while the
     // relay runs, the bind probes fail (exit 1) yet `tls pin:` is printed and is the truth.
     const previous = readDoctorPin(doctor);
     run.addressUpdate.previousPin = previous.pin;
-    if (previous.pin === undefined) this.logRun(run, 'warn', 'doctor 未输出证书 pin（退出码 ' + String(previous.exitCode) + '）；恢复后无法复核原地址');
-    else if (previous.exitCode !== 0) this.logRun(run, 'info', 'dshm-relay doctor 退出码 ' + String(previous.exitCode) + '（relay 运行中时端口探测必然失败），证书 pin 已从输出读取');
-    this.logRun(run, 'info', '更新前快照 → ' + snapshotDir + '（0700，仅 root）');
-    const snap = await run.transport.execRoot(buildSnapshotCommand({ layout: run.layout, snapshotDir }), { label: '快照 relay.yaml / 证书 / 私钥 / secret', timeoutMs: 30_000, allowFailure: true });
+    if (previous.pin === undefined) this.logRun(run, 'warn', tr(run.lang, 'doctor 未输出证书 pin（退出码 {code}）；恢复后无法复核原地址', { code: String(previous.exitCode) }));
+    else if (previous.exitCode !== 0) this.logRun(run, 'info', tr(run.lang, 'dshm-relay doctor 退出码 {code}（relay 运行中时端口探测必然失败），证书 pin 已从输出读取', { code: String(previous.exitCode) }));
+    this.logRun(run, 'info', tr(run.lang, '更新前快照 → {dir}（0700，仅 root）', { dir: snapshotDir }));
+    const snap = await run.transport.execRoot(buildSnapshotCommand({ layout: run.layout, snapshotDir }), { label: tr(run.lang, '快照 relay.yaml / 证书 / 私钥 / secret'), timeoutMs: 30_000, allowFailure: true });
     const parsed = snap.code === 0 ? parseFileOperationOutput(snap.stdout) : {};
     run.addressUpdate.snapshot = { snapshotted: parsed.snapshotted ?? [], missing: parsed.missing ?? [], failed: parsed.failed ?? [] };
     if (snap.code !== 0 || run.addressUpdate.snapshot.snapshotted.length === 0 || run.addressUpdate.snapshot.failed.length > 0) {
       run.addressUpdate.pending = false;
       run.addressUpdate.snapshotDir = undefined;
-      throw new DeployError(CODES.relayAddressSnapshotFailed, '更新对外地址前无法完成快照，服务器未被改动', {
-        hint: '确认服务器有 /var/backups 可写且 root 可读 relay 配置目录；处理后重试「更新对外地址」。',
+      throw new DeployError(CODES.relayAddressSnapshotFailed, tr(run.lang, '更新对外地址前无法完成快照，服务器未被改动'), {
+        hint: tr(run.lang, '确认服务器有 /var/backups 可写且 root 可读 relay 配置目录；处理后重试「更新对外地址」。'),
         detail: run.masker.mask(String(snap.stderr ?? '').split('\n').filter((line) => line.trim().length > 0).slice(-4).join(' | ')).slice(0, 600),
       });
     }
     run.addressUpdate.snapshotOk = true;
-    this.logRun(run, 'info', '快照完成：' + run.addressUpdate.snapshot.snapshotted.join('、') + (run.addressUpdate.snapshot.missing.length > 0 ? '（原本不存在：' + run.addressUpdate.snapshot.missing.join('、') + '）' : ''));
+    const snapshotted = joinList(run.lang, run.addressUpdate.snapshot.snapshotted);
+    this.logRun(run, 'info', run.addressUpdate.snapshot.missing.length > 0
+      ? tr(run.lang, '快照完成：{files}（原本不存在：{missing}）', { files: snapshotted, missing: joinList(run.lang, run.addressUpdate.snapshot.missing) })
+      : tr(run.lang, '快照完成：{files}', { files: snapshotted }));
   }
 
   /**
@@ -849,19 +893,19 @@ export class DeployEngine {
   async restartAfterAddressUpdate(run, plan, summary) {
     if (summary.restarted === 1) {
       run.addressUpdate.restarted = true;
-      this.logRun(run, 'info', '安装脚本已重启 dshm-relay，无需再次重启');
+      this.logRun(run, 'info', tr(run.lang, '安装脚本已重启 dshm-relay，无需再次重启'));
       return;
     }
-    this.logRun(run, 'info', '重启 dshm-relay 使新对外地址 ' + String(plan.publicHost) + ' 生效…');
-    const restart = await run.transport.execRoot(buildRestartCommand({ controlPort: plan.controlPort, useCurl: run.facts?.tools?.includes('curl') === true }), { label: '重启 dshm-relay（更新对外地址）', timeoutMs: 60_000, allowFailure: true });
+    this.logRun(run, 'info', tr(run.lang, '重启 dshm-relay 使新对外地址 {host} 生效…', { host: String(plan.publicHost) }));
+    const restart = await run.transport.execRoot(buildRestartCommand({ controlPort: plan.controlPort, useCurl: run.facts?.tools?.includes('curl') === true }), { label: tr(run.lang, '重启 dshm-relay（更新对外地址）'), timeoutMs: 60_000, allowFailure: true });
     if (restart.code !== 0) {
-      throw new DeployError(CODES.relayAddressUpdateFailed, 'relay 重启后未通过本机健康检查（新对外地址）', {
-        hint: '引擎将按快照恢复原地址；查看 journalctl -u dshm-relay 定位原因。',
+      throw new DeployError(CODES.relayAddressUpdateFailed, tr(run.lang, 'relay 重启后未通过本机健康检查（新对外地址）'), {
+        hint: tr(run.lang, '引擎将按快照恢复原地址；查看 journalctl -u dshm-relay 定位原因。'),
         detail: run.masker.mask(String(restart.stderr ?? '').split('\n').filter((line) => line.trim().length > 0).slice(-4).join(' | ')).slice(0, 600),
       });
     }
     run.addressUpdate.restarted = true;
-    this.logRun(run, 'info', 'dshm-relay 已重启，本机 healthz 通过');
+    this.logRun(run, 'info', tr(run.lang, 'dshm-relay 已重启，本机 healthz 通过'));
   }
 
   /**
@@ -873,28 +917,28 @@ export class DeployEngine {
    * @param {DeployRun} run @param {any} plan
    */
   async joinExistingRelay(run, plan) {
-    const reason = plan.kind === 'keep' ? '服务器版本更新' : '版本一致';
-    this.setStep(run, 'install', 'skipped', '跳过 · 不改动服务器');
-    this.logRun(run, 'info', '跳过安装：' + reason + '，不上传、不安装、不重启，读取现有接入信息');
-    const secretRead = await run.transport.execRoot('cat ' + JSON.stringify(run.layout.dataDir + '/relay.secret'), { label: '读取服务器上的 relay secret', sensitive: true, allowFailure: true, timeoutMs: 20_000 });
+    const reason = tr(run.lang, plan.kind === 'keep' ? '服务器版本更新' : '版本一致');
+    this.setStep(run, 'install', 'skipped', tr(run.lang, '跳过 · 不改动服务器'));
+    this.logRun(run, 'info', tr(run.lang, '跳过安装：{reason}，不上传、不安装、不重启，读取现有接入信息', { reason }));
+    const secretRead = await run.transport.execRoot('cat ' + JSON.stringify(run.layout.dataDir + '/relay.secret'), { label: tr(run.lang, '读取服务器上的 relay secret'), sensitive: true, allowFailure: true, timeoutMs: 20_000 });
     const secret = secretRead.code === 0 ? secretRead.stdout.trim() : '';
     if (secret.length < 16) {
-      throw new DeployError(CODES.relayInstallFailed, '无法从服务器读取 relay secret，无法生成本机隧道配置', { hint: '确认 /var/lib/dshm-relay/relay.secret 存在且 root 可读。' });
+      throw new DeployError(CODES.relayInstallFailed, tr(run.lang, '无法从服务器读取 relay secret，无法生成本机隧道配置'), { hint: tr(run.lang, '确认 /var/lib/dshm-relay/relay.secret 存在且 root 可读。') });
     }
     run.masker.add(secret);
     run.secret = secret;
-    const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: '读取服务器上的证书 pin', timeoutMs: 20_000, allowFailure: true });
+    const doctor = await run.transport.execRoot(buildDoctorCommand(run.layout), { label: tr(run.lang, '读取服务器上的证书 pin'), timeoutMs: 20_000, allowFailure: true });
     // DEF-012: while the relay is running, doctor's bind probes fail (exit 1) but the
     // `tls pin:` line is still printed — read the pin from the output, never gate on exit code.
     const read = readDoctorPin(doctor);
     const pin = read.pin;
     if (read.exitCode !== 0 && pin !== undefined) {
-      this.logRun(run, 'info', 'dshm-relay doctor 退出码 ' + String(read.exitCode) + '（relay 运行中时端口探测必然失败），证书 pin 已从输出读取');
+      this.logRun(run, 'info', tr(run.lang, 'dshm-relay doctor 退出码 {code}（relay 运行中时端口探测必然失败），证书 pin 已从输出读取', { code: String(read.exitCode) }));
     }
     if (pin === undefined) {
-      throw new DeployError(CODES.relayHealthFailed, '无法从服务器读取 relay 证书 pin', {
-        hint: '确认 dshm-relay doctor 可运行（root / sudo）；查看日志定位原因。',
-        detail: 'doctor 退出码 ' + String(read.exitCode) + (String(doctor.stderr ?? '').trim().length > 0 ? '；stderr: ' + run.masker.mask(String(doctor.stderr).trim().split('\n').slice(-3).join(' | ')).slice(0, 400) : ''),
+      throw new DeployError(CODES.relayHealthFailed, tr(run.lang, '无法从服务器读取 relay 证书 pin'), {
+        hint: tr(run.lang, '确认 dshm-relay doctor 可运行（root / sudo）；查看日志定位原因。'),
+        detail: tr(run.lang, 'doctor 退出码 {code}', { code: String(read.exitCode) }) + (String(doctor.stderr ?? '').trim().length > 0 ? tr(run.lang, '；stderr: {stderr}', { stderr: run.masker.mask(String(doctor.stderr).trim().split('\n').slice(-3).join(' | ')).slice(0, 400) }) : ''),
       });
     }
     const publicHost = plan.publicHost ?? run.input.host;
@@ -940,23 +984,24 @@ export class DeployEngine {
     // Verify the address the tunnel will actually use: the server's publicHost
     // for join/keep/plain upgrade, the new address after an address update.
     const host = plan.publicHost ?? run.input.host;
-    this.logRun(run, 'info', '从 Mac 侧验证公网可达性：TCP ' + host + ':' + String(plan.controlPort) + ' → TLS pin → /healthz');
+    this.logRun(run, 'info', tr(run.lang, '从 Mac 侧验证公网可达性：TCP {host}:{port} → TLS pin → /healthz', { host, port: String(plan.controlPort) }));
     const check = await this.probes.externalSelfCheck({
       host,
       port: plan.controlPort,
       pin: installed.pin,
       timeoutMs: 10_000,
+      lang: run.lang,
     });
-    if (check.ok !== true) throw this.addressNotePointer(toDeployError(check.error ?? new DeployError(CODES.networkUnreachable, '外网自检失败')), plan, run, host);
+    if (check.ok !== true) throw this.addressNotePointer(toDeployError(check.error ?? new DeployError(CODES.networkUnreachable, tr(run.lang, '外网自检失败'))), plan, run, host);
     run.verifyHealth = check.health;
-    this.logRun(run, 'info', '外网 healthz 通过: ' + JSON.stringify(check.health ?? {}).slice(0, 300));
-    this.logRun(run, 'info', 'TLS pin 校验通过: ' + String(installed.pin));
+    this.logRun(run, 'info', tr(run.lang, '外网 healthz 通过: {health}', { health: JSON.stringify(check.health ?? {}).slice(0, 300) }));
+    this.logRun(run, 'info', tr(run.lang, 'TLS pin 校验通过: {pin}', { pin: String(installed.pin) }));
     if (plan.addressUpdate?.pending === true) {
-      this.setStep(run, 'verify', 'ok', '新对外地址 ' + host + ' 可达 · TLS pin 校验通过');
+      this.setStep(run, 'verify', 'ok', tr(run.lang, '新对外地址 {host} 可达 · TLS pin 校验通过', { host }));
     } else if (plan.skipInstall === true) {
-      this.setStep(run, 'verify', 'ok', '服务器上的服务未改动 · 已读取接入信息');
+      this.setStep(run, 'verify', 'ok', tr(run.lang, '服务器上的服务未改动 · 已读取接入信息'));
     } else {
-      this.setStep(run, 'verify', 'ok', '外网 healthz + TLS pin ok');
+      this.setStep(run, 'verify', 'ok', tr(run.lang, '外网 healthz + TLS pin ok'));
     }
   }
 
@@ -975,8 +1020,14 @@ export class DeployEngine {
     const note = plan?.addressNote;
     if (note === undefined || note === null) return error;
     const typed = typeof note.input === 'string' && note.input.length > 0 ? note.input : String(run.input.host);
-    const pointer = '本次自检的是服务器对外地址 ' + host + ':' + String(plan.controlPort) + '（你填的是 ' + typed + '）。若服务器地址确实已变为 ' + typed + '，请使用「更新对外地址」';
-    const hint = typeof error.hint === 'string' && error.hint.length > 0 ? pointer + '；若没变，按此排查：' + error.hint : pointer + '。';
+    const pointer = tr(run.lang, '本次自检的是服务器对外地址 {host}:{port}（你填的是 {typed}）。若服务器地址确实已变为 {typed}，请使用「更新对外地址」', {
+      host,
+      port: String(plan.controlPort),
+      typed,
+    });
+    const hint = typeof error.hint === 'string' && error.hint.length > 0
+      ? tr(run.lang, '{pointer}；若没变，按此排查：{hint}', { pointer, hint: error.hint })
+      : tr(run.lang, '{pointer}。', { pointer });
     return new DeployError(error.code, error.message, {
       hint,
       ...(error.detail === undefined ? {} : { detail: error.detail }),
@@ -992,7 +1043,7 @@ export class DeployEngine {
  // Non-destructive proof: snapshot after and diff against the pre-deploy one.
     let diff;
     try {
-      const snapshot = await run.transport.exec(SNAPSHOT_SCRIPT, { label: '非破坏性对比快照', timeoutMs: 30_000, allowFailure: true, quiet: true });
+      const snapshot = await run.transport.exec(SNAPSHOT_SCRIPT, { label: tr(run.lang, '非破坏性对比快照'), timeoutMs: 30_000, allowFailure: true, quiet: true });
       const after = snapshot.code === 0 ? parseSnapshotOutput(snapshot.stdout) : undefined;
       if (after !== undefined) {
         diff = diffSnapshots({
@@ -1002,12 +1053,12 @@ export class DeployEngine {
           expectedUnits: ['dshm-relay.service'],
         });
         if (diff.ok !== true) {
-          this.logRun(run, 'warn', '非破坏性对比发现差异：' + JSON.stringify({ newUnits: diff.newUnits, newEtc: diff.newEtc, newRoot: diff.newRoot, unexpectedNewPorts: diff.unexpectedNewPorts }));
+          this.logRun(run, 'warn', tr(run.lang, '非破坏性对比发现差异：{diff}', { diff: JSON.stringify({ newUnits: diff.newUnits, newEtc: diff.newEtc, newRoot: diff.newRoot, unexpectedNewPorts: diff.unexpectedNewPorts }) }));
         } else {
-          this.logRun(run, 'info', '非破坏性对比通过：既有 systemd 服务 / 端口 / /etc 条目未变化（' + describeSnapshot(after) + '）');
+          this.logRun(run, 'info', tr(run.lang, '非破坏性对比通过：既有 systemd 服务 / 端口 / /etc 条目未变化（{summary}）', { summary: describeSnapshot(after, run.lang) }));
         }
       } else {
-        this.logRun(run, 'warn', '非破坏性对比快照失败（退出码 ' + String(snapshot.code) + '），本次无法证明未改动其它服务');
+        this.logRun(run, 'warn', tr(run.lang, '非破坏性对比快照失败（退出码 {code}），本次无法证明未改动其它服务', { code: String(snapshot.code) }));
       }
     } catch {
       diff = undefined;
@@ -1044,7 +1095,7 @@ export class DeployEngine {
  // M2b-1: activate the new tunnel in-process instead of asking for a plugin
  // reload (a live plugin reload leaves a zombie TLS listener; see notes §12).
     if (this.tunnelActivator !== undefined) {
-      this.logRun(run, 'info', '运行时激活隧道（无需重载插件）…');
+      this.logRun(run, 'info', tr(run.lang, '运行时激活隧道（无需重载插件）…'));
       try {
         const activation = await this.tunnelActivator({
           controlOrigin: installed.controlOrigin,
@@ -1063,17 +1114,22 @@ export class DeployEngine {
           rolledBack: activation?.rolledBack,
         };
         if (activation?.ok === true) {
-          this.logRun(run, 'info', '运行时隧道已就绪: ' + String(activation.origin ?? '') + (activation.port ? ' (bridge 端口 ' + String(activation.port) + ')' : '') + (activation.unchanged === true ? '（配置未变化，未重连）' : ''));
-          this.logRun(run, 'info', '无需重载插件：手机可直接扫「服务器配置」二维码配对。');
+          const bridge = activation.port ? tr(run.lang, ' (bridge 端口 {port})', { port: String(activation.port) }) : '';
+          const note = activation.unchanged === true ? tr(run.lang, '（配置未变化，未重连）') : '';
+          this.logRun(run, 'info', tr(run.lang, '运行时隧道已就绪: {origin}{bridge}{note}', { origin: String(activation.origin ?? ''), bridge, note }));
+          this.logRun(run, 'info', tr(run.lang, '无需重载插件：手机可直接扫「服务器配置」二维码配对。'));
         } else {
-          this.logRun(run, 'warn', '运行时隧道激活失败: ' + String(activation?.error ?? 'unknown') + '（可点「激活连接」重试；仍失败请重启 DSH）' + (activation?.rolledBack === true ? '；已回退到旧隧道配置' : ''));
+          this.logRun(run, 'warn', tr(run.lang, '运行时隧道激活失败: {error}（可点「激活连接」重试；仍失败请重启 DSH）{rolledBack}', {
+            error: String(activation?.error ?? 'unknown'),
+            rolledBack: activation?.rolledBack === true ? tr(run.lang, '；已回退到旧隧道配置') : '',
+          }));
         }
       } catch (error) {
         run.result.tunnelActivation = { ok: false, state: 'error', origin: null, port: null, error: String(error?.message ?? error) };
-        this.logRun(run, 'warn', '运行时隧道激活异常: ' + String(error?.message ?? error) + '（可点「激活连接」重试；仍失败请重启 DSH）');
+        this.logRun(run, 'warn', tr(run.lang, '运行时隧道激活异常: {error}（可点「激活连接」重试；仍失败请重启 DSH）', { error: String(error?.message ?? error) }));
       }
     } else {
-      this.logRun(run, 'warn', '无运行时隧道接口（headless 模式）：重载插件或重启 DSH 后公网隧道生效。');
+      this.logRun(run, 'warn', tr(run.lang, '无运行时隧道接口（headless 模式）：重载插件或重启 DSH 后公网隧道生效。'));
     }
  // "当前共 N 台 Mac 在线" must count THIS Mac: sample healthz.hosts only now,
  // after the local tunnel joined (BASIS-28/35). The discover-time number is
@@ -1081,8 +1137,8 @@ export class DeployEngine {
     run.result.hosts = await this.sampleHosts(run, plan, installed);
     this.setStep(run, 'finalize', 'ok', this.finalizeStepDetail(run, plan));
     this.logRun(run, 'info', this.finalizeLogLine(run, plan));
-    this.logRun(run, 'info', 'App「服务器配置」（扫码/粘贴）: ' + installed.appConfig);
-    this.logRun(run, 'info', '本机 tunnel 配置已写入 ' + installed.tunnelStateFile + '，secret 文件 ' + installed.secretFile + '（0600）。');
+    this.logRun(run, 'info', tr(run.lang, 'App「服务器配置」（扫码/粘贴）: {config}', { config: installed.appConfig }));
+    this.logRun(run, 'info', tr(run.lang, '本机 tunnel 配置已写入 {stateFile}，secret 文件 {secretFile}（0600）。', { stateFile: installed.tunnelStateFile, secretFile: installed.secretFile }));
   }
 
   /**
@@ -1108,11 +1164,11 @@ export class DeployEngine {
    * 调用方：stepFinalize；真值：plan.kind / plan.localVersion / plan.publicHost。
    */
   finalizeStepDetail(run, plan) {
-    if (plan.addressUpdate?.pending === true) return '对外地址已更新为 ' + String(plan.publicHost);
-    if (plan.kind === 'fresh') return '已部署新服务 v' + String(plan.localVersion ?? '');
-    if (plan.kind === 'upgrade') return '已升级现有服务到 v' + String(plan.localVersion ?? '');
-    if (plan.kind === 'keep') return '已接入现有服务 · 服务器版本更新，未改动';
-    return '已接入现有服务 · 服务器零改动';
+    if (plan.addressUpdate?.pending === true) return tr(run.lang, '对外地址已更新为 {host}', { host: String(plan.publicHost) });
+    if (plan.kind === 'fresh') return tr(run.lang, '已部署新服务 v{version}', { version: String(plan.localVersion ?? '') });
+    if (plan.kind === 'upgrade') return tr(run.lang, '已升级现有服务到 v{version}', { version: String(plan.localVersion ?? '') });
+    if (plan.kind === 'keep') return tr(run.lang, '已接入现有服务 · 服务器版本更新，未改动');
+    return tr(run.lang, '已接入现有服务 · 服务器零改动');
   }
 
   /**
@@ -1121,8 +1177,8 @@ export class DeployEngine {
    * 调用方：stepFinalize 日志；真值：同 finalizeStepDetail + finalize 后采样的 result.hosts（healthz.hosts）。
    */
   finalizeLogLine(run, plan) {
-    const hosts = typeof run.result?.hosts === 'number' ? ' · 当前共 ' + String(run.result.hosts) + ' 台 Mac 在线' : '';
-    return this.finalizeStepDetail(run, plan) + hosts;
+    const hosts = typeof run.result?.hosts === 'number' ? tr(run.lang, ' · 当前共 {count} 台 Mac 在线', { count: String(run.result.hosts) }) : '';
+    return tr(run.lang, '{detail}{hosts}', { detail: this.finalizeStepDetail(run, plan), hosts });
   }
 
   /**
@@ -1144,7 +1200,7 @@ export class DeployEngine {
       ...(ok === true ? {} : { restored: update.restored === true, restoreSteps: update.restoreSteps }),
       ...(ok === true || update.restored !== true ? {} : { originalAddressVerified: update.originalAddressVerified === true }),
       ...(snapshotDir === undefined ? {} : { snapshotDir }),
-      ...(ok === true || update.restored === true ? {} : { text: '恢复未完成：服务器可能停在部分新、部分旧的状态；快照保留在 ' + String(snapshotDir ?? '') + '，请按快照人工恢复。' }),
+      ...(ok === true || update.restored === true ? {} : { text: tr(run.lang, '恢复未完成：服务器可能停在部分新、部分旧的状态；快照保留在 {dir}，请按快照人工恢复。', { dir: String(snapshotDir ?? '') }) }),
     };
   }
 
@@ -1161,10 +1217,16 @@ export class DeployEngine {
     run.error = normalized.toJSON();
     if (cancelled) {
       run.state = 'cancelled';
-      this.logRun(run, 'warn', '部署已取消' + (run.installAttempted === true ? '，正在回滚本次新增资源…' : ''));
+      this.logRun(run, 'warn', tr(run.lang, '部署已取消{suffix}', {
+        suffix: run.installAttempted === true ? tr(run.lang, '，正在回滚本次新增资源…') : '',
+      }));
     } else {
       run.state = 'failed';
-      this.logRun(run, 'error', '部署失败: [' + normalized.code + '] ' + normalized.message + (normalized.hint === undefined ? '' : ' — ' + normalized.hint));
+      this.logRun(run, 'error', tr(run.lang, '部署失败: [{code}] {message}{hint}', {
+        code: normalized.code,
+        message: normalized.message,
+        hint: normalized.hint === undefined ? '' : tr(run.lang, ' — {hint}', { hint: normalized.hint }),
+      }));
     }
     if (run.addressUpdate !== undefined && run.addressUpdate.failureReason === undefined) {
       run.addressUpdate.failureReason = '[' + normalized.code + '] ' + normalized.message;
@@ -1173,17 +1235,21 @@ export class DeployEngine {
       await this.rollback(run);
     } catch (rollbackError) {
       run.rollback = { ok: false, error: String(rollbackError?.message ?? rollbackError) };
-      this.logRun(run, 'error', '回滚失败: ' + String(rollbackError?.message ?? rollbackError) + '（请人工检查服务器上的 dshm-relay 资源）');
+      this.logRun(run, 'error', tr(run.lang, '回滚失败: {error}（请人工检查服务器上的 dshm-relay 资源）', { error: String(rollbackError?.message ?? rollbackError) }));
     }
     this.attachResultSummary(run);
     // An address update whose restore did not complete is the one failure the
     // user cannot fix by retrying: surface a stable code + snapshot path (DD-14).
     if (run.addressUpdate?.restoreFailed === true) {
-      run.error = new DeployError(CODES.relayAddressRestoreFailed, '更新对外地址失败，且按快照恢复未完成', {
-        hint: '服务器可能停在部分新、部分旧的状态；快照目录 ' + String(run.addressUpdate.snapshotDir ?? '') + ' 保留在服务器上（仅 root 可读），请按快照人工恢复后再重试。',
-        detail: '原始失败: [' + normalized.code + '] ' + normalized.message + (run.addressUpdate.restoreSteps ? '；恢复步骤: ' + JSON.stringify(run.addressUpdate.restoreSteps) : ''),
+      run.error = new DeployError(CODES.relayAddressRestoreFailed, tr(run.lang, '更新对外地址失败，且按快照恢复未完成'), {
+        hint: tr(run.lang, '服务器可能停在部分新、部分旧的状态；快照目录 {dir} 保留在服务器上（仅 root 可读），请按快照人工恢复后再重试。', { dir: String(run.addressUpdate.snapshotDir ?? '') }),
+        detail: tr(run.lang, '原始失败: [{code}] {message}{steps}', {
+          code: normalized.code,
+          message: normalized.message,
+          steps: run.addressUpdate.restoreSteps ? tr(run.lang, '；恢复步骤: {steps}', { steps: JSON.stringify(run.addressUpdate.restoreSteps) }) : '',
+        }),
       }).toJSON();
-      this.logRun(run, 'error', '[' + CODES.relayAddressRestoreFailed + '] 恢复未完成 · 快照目录 ' + String(run.addressUpdate.snapshotDir ?? ''));
+      this.logRun(run, 'error', tr(run.lang, '[{code}] 恢复未完成 · 快照目录 {dir}', { code: CODES.relayAddressRestoreFailed, dir: String(run.addressUpdate.snapshotDir ?? '') }));
     }
     run.done = true;
     this.finish(run);
@@ -1223,15 +1289,15 @@ export class DeployEngine {
     // the only rollback that matters here, and it runs before anything else.
     if (run.addressUpdate?.snapshotOk === true) {
       await this.restoreAddressUpdate(run);
-      if (run.layout !== undefined && run.transport !== undefined) await cleanupRemoteTemp({ transport: run.transport, layout: run.layout });
+      if (run.layout !== undefined && run.transport !== undefined) await cleanupRemoteTemp({ lang: run.lang, transport: run.transport, layout: run.layout });
       run.rollback = { ok: run.addressUpdate.restored === true, skipped: false, reason: run.addressUpdate.restored === true ? 'address-update: snapshot restored' : 'address-update: restore incomplete, snapshot kept', restoreSteps: run.addressUpdate.restoreSteps };
       this.setStep(run, run.currentStepId ?? 'install', 'failed');
       return;
     }
     if (run.installAttempted !== true) {
  // Nothing was created; still clear the remote temp dir if any.
-      if (run.layout !== undefined && run.transport !== undefined) await cleanupRemoteTemp({ transport: run.transport, layout: run.layout });
-      run.rollback = { ok: true, skipped: true, reason: '尚未开始安装，无需回滚' };
+      if (run.layout !== undefined && run.transport !== undefined) await cleanupRemoteTemp({ lang: run.lang, transport: run.transport, layout: run.layout });
+      run.rollback = { ok: true, skipped: true, reason: tr(run.lang, '尚未开始安装，无需回滚') };
       this.setStep(run, run.currentStepId ?? 'install', 'failed');
       return;
     }
@@ -1245,13 +1311,13 @@ export class DeployEngine {
         config: run.facts?.existingRelay?.configPresent === true,
         unit: run.facts?.existingRelay?.unitFilePresent === true,
       };
-      this.logRun(run, 'warn', '回滚本次新增（只删除本次创建的资源，不动既有服务）');
-      const result = await rollbackFreshInstall({ transport: run.transport, layout: run.layout, had, log: (level, text) => this.logRun(run, level, text) });
+      this.logRun(run, 'warn', tr(run.lang, '回滚本次新增（只删除本次创建的资源，不动既有服务）'));
+      const result = await rollbackFreshInstall({ lang: run.lang, transport: run.transport, layout: run.layout, had, log: (level, text) => this.logRun(run, level, text) });
       run.rollback = result;
-      this.logRun(run, result.ok ? 'info' : 'error', result.ok ? '回滚完成：本次新增的 unit/文件/用户已清理' : '回滚未完全成功，请查看上方日志');
+      this.logRun(run, result.ok ? 'info' : 'error', tr(run.lang, result.ok ? '回滚完成：本次新增的 unit/文件/用户已清理' : '回滚未完全成功，请查看上方日志'));
     } else {
-      this.logRun(run, 'warn', '升级失败：服务器端安装脚本已尝试恢复旧二进制；本次不删除既有配置/证书/secret/state');
-      if (run.layout !== undefined) await cleanupRemoteTemp({ transport: run.transport, layout: run.layout });
+      this.logRun(run, 'warn', tr(run.lang, '升级失败：服务器端安装脚本已尝试恢复旧二进制；本次不删除既有配置/证书/secret/state'));
+      if (run.layout !== undefined) await cleanupRemoteTemp({ lang: run.lang, transport: run.transport, layout: run.layout });
       run.rollback = { ok: true, skipped: true, reason: 'upgrade: installer restored previous binary' };
     }
   }
@@ -1271,8 +1337,8 @@ export class DeployEngine {
     const update = run.addressUpdate;
     const plan = run.plan;
     const snapshotDir = String(update.snapshotDir ?? '');
-    this.logRun(run, 'warn', '更新对外地址失败 → 按快照恢复原地址 ' + String(update.from ?? '') + '（' + snapshotDir + '）');
-    const restore = await run.transport.execRoot(buildRestoreCommand({ layout: run.layout, snapshotDir, entries: update.snapshot?.snapshotted ?? [] }), { label: '按快照恢复 relay.yaml / 证书 / 私钥 / secret', timeoutMs: 60_000, allowFailure: true });
+    this.logRun(run, 'warn', tr(run.lang, '更新对外地址失败 → 按快照恢复原地址 {from}（{dir}）', { from: String(update.from ?? ''), dir: snapshotDir }));
+    const restore = await run.transport.execRoot(buildRestoreCommand({ layout: run.layout, snapshotDir, entries: update.snapshot?.snapshotted ?? [] }), { label: tr(run.lang, '按快照恢复 relay.yaml / 证书 / 私钥 / secret'), timeoutMs: 60_000, allowFailure: true });
     const parsed = parseFileOperationOutput(restore.stdout);
     /** @type {{file: string, action: 'restore'|'remove', ok: boolean}[]} */
     const steps = [];
@@ -1284,35 +1350,45 @@ export class DeployEngine {
       update.restored = false;
       update.restoreFailed = true;
       const failed = steps.filter((step) => step.ok !== true).map((step) => step.file);
-      this.logRun(run, 'error', '恢复未完成：' + (failed.length > 0 ? failed.join('、') : '恢复命令退出码 ' + String(restore.code)) + '；快照保留在 ' + snapshotDir + '，不自动重试');
+      this.logRun(run, 'error', failed.length > 0
+        ? tr(run.lang, '恢复未完成：{files}；快照保留在 {dir}，不自动重试', { files: joinList(run.lang, failed), dir: snapshotDir })
+        : tr(run.lang, '恢复未完成：恢复命令退出码 {code}；快照保留在 {dir}，不自动重试', { code: String(restore.code), dir: snapshotDir }));
       return;
     }
     update.restored = true;
-    this.logRun(run, 'info', '快照已逐文件恢复：' + steps.map((step) => step.file + (step.action === 'remove' ? '（移除）' : '')).join('、'));
+    this.logRun(run, 'info', tr(run.lang, '快照已逐文件恢复：{files}', {
+      files: joinList(run.lang, steps.map((step) => step.file + (step.action === 'remove' ? tr(run.lang, '（移除）') : ''))),
+    }));
     // DEF-020: the data dir must not keep init's staged copy (new address) after a restore.
-    if ((parsed.removed ?? []).includes('data-relay.yaml')) this.logRun(run, 'info', '已清理数据目录残留的暂存 relay.yaml（新地址，未落地）');
-    const restart = await run.transport.execRoot(buildRestartCommand({ controlPort: plan.controlPort, useCurl: run.facts?.tools?.includes('curl') === true }), { label: '恢复后重启 dshm-relay', timeoutMs: 60_000, allowFailure: true });
+    if ((parsed.removed ?? []).includes('data-relay.yaml')) this.logRun(run, 'info', tr(run.lang, '已清理数据目录残留的暂存 relay.yaml（新地址，未落地）'));
+    const restart = await run.transport.execRoot(buildRestartCommand({ controlPort: plan.controlPort, useCurl: run.facts?.tools?.includes('curl') === true }), { label: tr(run.lang, '恢复后重启 dshm-relay'), timeoutMs: 60_000, allowFailure: true });
     if (restart.code !== 0) {
       update.restored = false;
       update.restoreFailed = true;
-      this.logRun(run, 'error', '文件已恢复但 dshm-relay 未能以原配置重启；快照保留在 ' + snapshotDir + '，不自动重试');
+      this.logRun(run, 'error', tr(run.lang, '文件已恢复但 dshm-relay 未能以原配置重启；快照保留在 {dir}，不自动重试', { dir: snapshotDir }));
       return;
     }
-    this.logRun(run, 'info', 'dshm-relay 已按原配置重启');
+    this.logRun(run, 'info', tr(run.lang, 'dshm-relay 已按原配置重启'));
     if (typeof update.previousPin === 'string' && update.previousPin.length > 0 && typeof update.from === 'string') {
       try {
-        const check = await this.probes.externalSelfCheck({ host: update.from, port: plan.controlPort, pin: update.previousPin, timeoutMs: 10_000 });
+        const check = await this.probes.externalSelfCheck({ host: update.from, port: plan.controlPort, pin: update.previousPin, timeoutMs: 10_000, lang: run.lang });
         update.originalAddressVerified = check.ok === true;
-        this.logRun(run, check.ok === true ? 'info' : 'warn', check.ok === true ? '原地址 ' + update.from + ' 复核通过（外网 healthz + TLS pin）' : '原地址 ' + update.from + ' 复核未通过（' + String(check.error?.message ?? 'unknown') + '）；服务器文件已按快照恢复');
+        this.logRun(run, check.ok === true ? 'info' : 'warn', check.ok === true
+          ? tr(run.lang, '原地址 {from} 复核通过（外网 healthz + TLS pin）', { from: update.from })
+          : tr(run.lang, '原地址 {from} 复核未通过（{error}）；服务器文件已按快照恢复', { from: update.from, error: String(check.error?.message ?? 'unknown') }));
       } catch (error) {
         update.originalAddressVerified = false;
-        this.logRun(run, 'warn', '原地址复核异常: ' + String(error?.message ?? error) + '；服务器文件已按快照恢复');
+        this.logRun(run, 'warn', tr(run.lang, '原地址复核异常: {error}；服务器文件已按快照恢复', { error: String(error?.message ?? error) }));
       }
     }
     // DEF-013: a restore whose every step succeeded — whether by copy or because the file
     // already matched the snapshot — is a complete restore. Say so in the user's words.
     if (update.restored === true) {
-      this.logRun(run, 'info', '原地址保持可用：服务器已回到更新前状态' + (update.originalAddressVerified === true ? '（4 个文件与快照一致，已复核原地址 ' + String(update.from ?? '') + '）' : ''));
+      this.logRun(run, 'info', tr(run.lang, '原地址保持可用：服务器已回到更新前状态{detail}', {
+        detail: update.originalAddressVerified === true
+          ? tr(run.lang, '（4 个文件与快照一致，已复核原地址 {from}）', { from: String(update.from ?? '') })
+          : '',
+      }));
     }
   }
 
@@ -1323,7 +1399,7 @@ export class DeployEngine {
     if (run.waiting !== undefined) {
       const waiting = run.waiting;
       run.waiting = undefined;
-      waiting.reject(new DeployError(CODES.deployCancelled, '部署结束'));
+      waiting.reject(new DeployError(CODES.deployCancelled, tr(run.lang, '部署结束')));
     }
     try {
       run.transport?.dispose?.();
@@ -1353,7 +1429,7 @@ export class DeployEngine {
       };
       writeFileAtomic(this.paths.lastDeployFile, JSON.stringify(payload, null, 2) + '\n', 0o600);
     } catch (error) {
-      this.logRun(run, 'warn', '写入上次部署摘要失败: ' + String(error?.message ?? error));
+      this.logRun(run, 'warn', tr(run.lang, '写入上次部署摘要失败: {error}', { error: String(error?.message ?? error) }));
     }
   }
 
@@ -1392,7 +1468,7 @@ export class DeployEngine {
 
  /** Throw a stable cancellation error when the user cancelled. */
   checkCancelled(run) {
-    if (run.cancelled === true) throw new DeployError(CODES.deployCancelled, '部署已取消');
+    if (run.cancelled === true) throw new DeployError(CODES.deployCancelled, tr(run.lang, '部署已取消'));
   }
 
  /**
@@ -1401,16 +1477,17 @@ export class DeployEngine {
  * Explicit `body` values (controlOrigin/pin/secret/secretFile) override the
  * persisted state — no secret is ever returned to the caller.
  */
-  async activatePersistedTunnel(body = {}) {
+  async activatePersistedTunnel(body = {}, options = {}) {
+    const lang = options?.lang;
     if (this.tunnelActivator === undefined) {
-      return { ok: false, error: 'deploy/tunnel-unavailable', message: '当前运行模式不支持运行时激活（headless CLI）；请使用桌面插件或在部署后重载插件/重启 DSH' };
+      return { ok: false, error: 'deploy/tunnel-unavailable', message: tr(lang, '当前运行模式不支持运行时激活（headless CLI）；请使用桌面插件或在部署后重载插件/重启 DSH') };
     }
     const persisted = readTunnelState({ dataDir: this.dataDir });
     const state = persisted.ok === true ? persisted.state : undefined;
     const controlOrigin = typeof body?.controlOrigin === 'string' && body.controlOrigin.length > 0 ? body.controlOrigin : state?.controlOrigin;
     const pin = typeof body?.pin === 'string' && body.pin.length > 0 ? body.pin : state?.pin;
     if (typeof controlOrigin !== 'string' || typeof pin !== 'string' || controlOrigin.length === 0 || pin.length === 0) {
-      return { ok: false, error: 'deploy/no-tunnel-config', message: '本机还没有部署生成的 tunnel 配置，请先完成一次部署' };
+      return { ok: false, error: 'deploy/no-tunnel-config', message: tr(lang, '本机还没有部署生成的 tunnel 配置，请先完成一次部署') };
     }
     let secret = typeof body?.secret === 'string' && body.secret.length > 0 ? body.secret : undefined;
     const secretFile = typeof body?.secretFile === 'string' && body.secretFile.length > 0 ? body.secretFile : state?.secretFile;
@@ -1423,7 +1500,7 @@ export class DeployEngine {
       }
     }
     if (secret === undefined) {
-      return { ok: false, error: 'deploy/tunnel-secret-missing', message: '找不到 tunnel secret 文件，无法运行时激活；请重新部署或检查 ' + String(secretFile ?? '<unset>') };
+      return { ok: false, error: 'deploy/tunnel-secret-missing', message: tr(lang, '找不到 tunnel secret 文件，无法运行时激活；请重新部署或检查 {file}', { file: String(secretFile ?? '<unset>') }) };
     }
     try {
       const activation = await this.tunnelActivator({
@@ -1447,7 +1524,7 @@ export class DeployEngine {
         current: activation?.current ?? null,
       };
       if (payload.ok !== true) {
-        return { ok: false, error: 'deploy/tunnel-activate-failed', message: String(activation?.error ?? '运行时激活失败'), data: payload };
+        return { ok: false, error: 'deploy/tunnel-activate-failed', message: String(activation?.error ?? tr(lang, '运行时激活失败')), data: payload };
       }
       return { ok: true, data: payload };
     } catch (error) {
@@ -1464,7 +1541,7 @@ export class DeployEngine {
         const waiting = run.waiting;
         run.waiting = undefined;
         run.prompt = undefined;
-        waiting.reject(new DeployError(CODES.deployCancelled, '部署已取消（插件卸载）'));
+        waiting.reject(new DeployError(CODES.deployCancelled, tr(run.lang, '部署已取消（插件卸载）')));
       }
       try {
         run.transport?.dispose?.();

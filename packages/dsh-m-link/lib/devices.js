@@ -12,6 +12,19 @@ import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual }
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/**
+ * Device push/notification language (C-2): the phone reports the language its
+ * user reads (zh|en). This iteration ships Simplified Chinese and English only;
+ * a missing or unknown value falls back to `zh`, which also covers devices
+ * registered before the field existed (old records read as zh).
+ */
+export const DEVICE_LANGUAGES = Object.freeze(['zh', 'en']);
+
+/** Coerce any reported value to a persisted device language (C-2: zh|en). */
+export function normalizeDeviceLanguage(value) {
+  return value === 'en' ? 'en' : 'zh';
+}
+
 /** sha256 fingerprint of an SPKI DER public key, colon-separated hex. */
 export function keyFingerprint256(spkiDer) {
   const hex = createHash('sha256').update(spkiDer).digest('hex').toUpperCase();
@@ -82,6 +95,7 @@ export function toPersistedDevice(device) {
     createdAt: device.createdAt,
     lastSeenAt: device.lastSeenAt,
     lastIp: device.lastIp,
+    language: normalizeDeviceLanguage(device.language),
   };
   if (device.revokedAt !== undefined) {
     record.revokedAt = device.revokedAt;
@@ -190,6 +204,9 @@ export class DeviceStore {
         revokedReason: typeof raw.revokedReason === 'string' ? raw.revokedReason : undefined,
         pushToken: typeof raw.pushToken === 'string' ? raw.pushToken : undefined,
         pushEnvironment: typeof raw.pushEnvironment === 'string' ? raw.pushEnvironment : undefined,
+        // C-2: records written before the field existed (or by an old App that
+        // never reports it) are read as zh; the next report rewrites the value.
+        language: normalizeDeviceLanguage(raw.language),
       };
       this.devices.set(device.deviceId, device);
     }
@@ -247,6 +264,7 @@ export class DeviceStore {
       revokedReason: undefined,
       pushToken: undefined,
       pushEnvironment: undefined,
+      language: normalizeDeviceLanguage(undefined),
     };
     this.devices.set(deviceId, device);
     this.save();
@@ -429,9 +447,12 @@ export class DeviceStore {
   }
 
  /** Attach/remove the APNs device token for a paired phone. */
-  setPushToken(deviceId, token, environment) {
+  setPushToken(deviceId, token, environment, language) {
     const device = this.devices.get(deviceId);
     if (device === undefined) return undefined;
+    // C-2: language is optional and independent of the token; an old App that
+    // does not send it leaves the stored value untouched (loaded default: zh).
+    if (language !== undefined) device.language = normalizeDeviceLanguage(language);
     if (typeof token === 'string' && token.length > 0) {
       device.pushToken = token;
       device.pushEnvironment = environment;
@@ -457,6 +478,7 @@ export class DeviceStore {
       revokedAt: device.revokedAt,
       revokedReason: device.revokedReason,
       hasPushToken: device.pushToken !== undefined,
+      language: normalizeDeviceLanguage(device.language),
  // Only a short fingerprint ever leaves the store; the raw APNs token is
  // needed for delivery and stays in devices.json (0600) alone.
       pushTokenFingerprint: device.pushToken === undefined ? undefined : createHash('sha256').update(device.pushToken).digest('hex').slice(0, 10),

@@ -15,6 +15,7 @@ import { connect as netConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 
 import { CODES, DeployError } from './errors.js';
+import { DEFAULT_LANG, tr } from '../i18n.js';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
 
@@ -165,19 +166,18 @@ export async function probeHttpsHealthz({ host, port, expectedPin, path = '/heal
 /**
  * Full external self-check: TCP -> pinned TLS -> /healthz.
  *
- * @param {{host: string, port: number, pin: string, timeoutMs?: number}} options
+ * @param {{host: string, port: number, pin: string, timeoutMs?: number, lang?: unknown}} options
  * @returns {Promise<{ok: boolean, error?: DeployError, tcpOk?: boolean, pin?: string, health?: any}>}
  */
-export async function externalSelfCheck({ host, port, pin, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS }) {
+export async function externalSelfCheck({ host, port, pin, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, lang = DEFAULT_LANG }) {
   const tcp = await probeTcp({ host, port, timeoutMs });
   if (tcp.ok !== true) {
     return {
       ok: false,
       tcpOk: false,
-      error: new DeployError(CODES.networkFirewall, 'Mac 无法从公网连接到控制端口 TCP ' + String(port), {
+      error: new DeployError(CODES.networkFirewall, tr(lang, 'Mac 无法从公网连接到控制端口 TCP {port}', { port: String(port) }), {
         hint:
-          '请在云厂商安全组 / 服务器防火墙放行入站 TCP ' + String(port) + '（以及 bridge 端口段）；' +
-          '若安全组已放行，检查服务器 ufw/iptables。引擎不会自动改云防火墙（需用户手工放行）。',
+          tr(lang, '请在云厂商安全组 / 服务器防火墙放行入站 TCP {port}（以及 bridge 端口段）；若安全组已放行，检查服务器 ufw/iptables。引擎不会自动改云防火墙（需用户手工放行）。', { port: String(port) }),
         detail: tcp.error,
       }),
     };
@@ -189,16 +189,16 @@ export async function externalSelfCheck({ host, port, pin, timeoutMs = DEFAULT_P
         ok: false,
         tcpOk: true,
         pin: https.pin,
-        error: new DeployError(CODES.tlsPinMismatch, '外网 TLS 证书 pin 与服务器上的 pin 不一致', {
-          hint: '可能端口上运行的不是本次部署的 relay（或被代理/中间设备替换）。检查端口占用与 CDN/代理设置。',
-          detail: '期望 ' + pin + '，实际 ' + https.pin,
+        error: new DeployError(CODES.tlsPinMismatch, tr(lang, '外网 TLS 证书 pin 与服务器上的 pin 不一致'), {
+          hint: tr(lang, '可能端口上运行的不是本次部署的 relay（或被代理/中间设备替换）。检查端口占用与 CDN/代理设置。'),
+          detail: tr(lang, '期望 {expected}，实际 {actual}', { expected: pin, actual: https.pin }),
         }),
       };
     }
     return {
       ok: false,
       tcpOk: true,
-      error: new DeployError(CODES.tlsHandshakeFailed, '外网 TLS / healthz 自检失败', { hint: '检查控制端口是否被其它进程占用；查看服务器 journalctl -u dshm-relay。', detail: https.error }),
+      error: new DeployError(CODES.tlsHandshakeFailed, tr(lang, '外网 TLS / healthz 自检失败'), { hint: tr(lang, '检查控制端口是否被其它进程占用；查看服务器 journalctl -u dshm-relay。'), detail: https.error }),
     };
   }
   return { ok: true, tcpOk: true, pin: https.pin, health: https.health };

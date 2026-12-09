@@ -1,6 +1,6 @@
 {
   "name": "dsh-m-link",
-  "version": "2.27.1",
+  "version": "2.29.0",
   "private": true,
   "description": "DSH-m link host plugin: self-hosted TLS origin plus a transparent bridge to the DSH Remote API, with P-256 device authentication, a persistent device registry, revocation, audit log, QR pairing and APNs notifications.",
   "type": "module",
