@@ -454,10 +454,10 @@ struct WorkspaceListView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Demo 模式")
+                Text(L10n.t("Demo 模式"))
                     .font(Theme.Typography.captionMedium)
                     .foregroundStyle(Theme.Palette.textPrimary)
-                Text("示例数据 · 不连接 Mac，也不发送网络请求")
+                Text(L10n.t("示例数据 · 不连接 Mac，也不发送网络请求"))
                     .font(Theme.Typography.label)
                     .foregroundStyle(Theme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -466,7 +466,7 @@ struct WorkspaceListView: View {
             Button {
                 app.exitDemoMode()
             } label: {
-                Text("退出 Demo")
+                Text(L10n.t("退出 Demo"))
                     .font(Theme.Typography.captionMedium)
                     .foregroundStyle(Theme.Palette.accent)
             }

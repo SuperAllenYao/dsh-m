@@ -110,13 +110,13 @@ struct PairingView: View {
                             HStack(spacing: Theme.Spacing.xxs) {
                                 Image(systemName: "play.circle")
                                     .font(.system(size: 14, weight: .semibold))
-                                Text("体验 Demo")
+                                Text(L10n.t("体验 Demo"))
                             }
                         }
                         .buttonStyle(OutlineButtonStyle(tint: Theme.Palette.textSecondary, border: Theme.Palette.border))
                         .accessibilityIdentifier("demo.enter")
 
-                        Text("用示例数据浏览核心界面，不需要 Mac。")
+                        Text(L10n.t("用示例数据浏览核心界面，不需要 Mac。"))
                             .font(Theme.Typography.label)
                             .foregroundStyle(Theme.Palette.textTertiary)
                             .multilineTextAlignment(.center)
