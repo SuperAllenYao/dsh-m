@@ -460,6 +460,11 @@ final class WorkspaceViewModel: ObservableObject {
         errorText = nil
         lastLoadedAt = nil
         lastNetworkListAppliedAt = nil
+ // DEF-026：切档案已清空列表，但「同一份 session/list 快照已应用」的去重状态（networkApplied /
+ // lastSessionListJSON）也必须一起清。否则切回清单没变的 Mac（或两台返回同一份快照）时，
+ // 新快照会被当成 duplicate 直接丢弃，列表永远停在刚清空的空态，只能重启 App 恢复。
+        networkApplied = false
+        lastSessionListJSON = nil
         sessionCount = 0
         swipedSessionId = nil
         groupsVersion += 1

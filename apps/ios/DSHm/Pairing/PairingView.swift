@@ -19,6 +19,9 @@ struct PairingView: View {
     @State private var relayConfig: RelayServerConfig? = RelayConfigStore.load()
     @State private var relayEntries: [RelayServerEntry] = RelayConfigStore.loadList()
     @State private var showRelayPicker = false
+    /// 「DSH 插件安装」指引（AC-02 / DD-05）：本页自己的入口状态，不碰连接与配对状态；
+    /// 与首页菜单入口各自独立，互不驱动（AC-16）。
+    @State private var showSetupGuide = false
 
     private var scannerUnavailable: Bool {
         #if targetEnvironment(simulator)
@@ -50,6 +53,12 @@ struct PairingView: View {
                 }
 
                 ScreenTitle(title: "连接 Mac", subtitle: "扫描 Mac 上 DSH 的配对二维码，或输入 8 位配对码")
+
+                // AC-02 / DD-11：提示卡只在「还没有任何 Mac 档案」的首次配对整页出现；
+                // 有档案时的配对 sheet 不显示（老用户走首页菜单入口）。
+                if !isSheet {
+                    guideHintCard
+                }
 
                 scannerCard
 
@@ -164,6 +173,13 @@ struct PairingView: View {
                 }
             )
         }
+        // AC-02：提示卡打开与首页菜单入口同一个「DSH 插件安装」弹层（DD-05：本页自己的 `@State`）。
+        .sheet(isPresented: $showSetupGuide) {
+            SetupGuideView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+                .presentationBackground(Theme.Palette.background)
+        }
         .onAppear {
  // E2E scaffolding (env-gated, no product behavior): DSHM_E2E=1
  // expands the advanced/troubleshooting fold so the existing
@@ -173,7 +189,11 @@ struct PairingView: View {
             }
             relayConfig = RelayConfigStore.load()
             relayEntries = RelayConfigStore.loadList()
-            guard let payload = app.envPairingPayload, app.macController.profiles.isEmpty else { return }
+ // DEF-026 repro scaffolding (DEBUG, env-gated only): DSHM_AUTOPAIR_ADD=1 lets the
+ // second launch add another Mac from the payload while profiles already exist.
+            let autopairAdd = ProcessInfo.processInfo.environment["DSHM_AUTOPAIR_ADD"] == "1"
+            guard let payload = app.envPairingPayload,
+                  app.macController.profiles.isEmpty || autopairAdd else { return }
  // E2E scaffolding (env-gated, no product behavior): DSHM_AUTOPAIR=1
  // pairs directly from the launch payload for simulator smoke runs.
             if ProcessInfo.processInfo.environment["DSHM_AUTOPAIR"] == "1" {
@@ -219,6 +239,67 @@ struct PairingView: View {
         .accessibilityValue(relayConfig?.displayTarget ?? L10n.t("未配置"))
         .accessibilityHint(canPick ? L10n.t("选择服务器") : (canConfigure ? L10n.t("配置服务器") : ""))
     }
+
+ // MARK: - 首启提示卡（AC-02 / DD-11；稿 main.png 中间屏，对应 prototype `.hint-link`）
+
+ /// 首次配对整页的「DSH 插件安装」入口：accent-soft 底 + accent-border 描边，左侧下载图标盒、
+ /// 中间文案、右侧 chevron；点击只置本页 `@State`（DD-05 / AC-16，不在视图层碰连接与配对）。
+ private var guideHintCard: some View {
+     Button {
+         showSetupGuide = true
+     } label: {
+         HStack(spacing: 9) {
+             Image(systemName: "arrow.down.to.line")
+                 .font(.system(size: 14, weight: .semibold))
+                 .foregroundStyle(Theme.Palette.accent)
+                 .frame(width: 26, height: 26)
+                 .background(
+                     Theme.Palette.accent.opacity(0.16),
+                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                 )
+             guideHintText
+                 .font(.system(size: 12.5, weight: .medium))
+                 // prototype `.hint-link .tx` 的浅青文字色（无对应 token）。
+                 .foregroundStyle(Color(hex: 0xCFE9F2))
+                 .multilineTextAlignment(.leading)
+                 .fixedSize(horizontal: false, vertical: true)
+             Spacer(minLength: 0)
+             Image(systemName: "chevron.right")
+                 .font(.system(size: 11, weight: .semibold))
+                 .foregroundStyle(Theme.Palette.accent.opacity(0.85))
+         }
+         .padding(.horizontal, 13)
+         .padding(.vertical, 12)
+         .background(
+             Theme.Palette.accentSoft,
+             in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+         )
+         .overlay(
+             RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                 .strokeBorder(Theme.Palette.accentBorder, lineWidth: 1)
+         )
+         .contentShape(Rectangle())
+     }
+     .buttonStyle(.plain)
+     .accessibilityIdentifier("pairing-guide-hint")
+ }
+
+ /// 首启提示卡文案：整句仍是 AC-02 原文；设计稿把「安装 DSH 插件」加亮加粗（prototype `.hint-link .tx b`），
+ /// 这里在同一串里只强化该片段——不为一句文案拆两份本地化 key。
+ private var guideHintText: Text {
+     var text = AttributedString(L10n.t(Self.guideHintKey))
+     if let range = text.range(of: Self.guideHintEmphasis) {
+         text[range].foregroundColor = Theme.Palette.textPrimary
+         text[range].font = .system(size: 12.5, weight: .semibold)
+     }
+     return Text(text)
+ }
+
+ /// 首启提示卡文案（需求 AC-02 原文），整句与加亮片段都走词表（AC-14）。
+ private static let guideHintKey = "第一次使用？先在 Mac 上安装 DSH 插件"
+ /// 设计稿里加亮加粗的片段（prototype `.hint-link .tx b`）；片段同样按当前语言取，
+ /// 英文下才能在高亮句里命中对应子串（AC-14 / AC-22）。
+ private static var guideHintEmphasis: String { L10n.t("安装 DSH 插件") }
 
  // MARK: - Scanner card
 

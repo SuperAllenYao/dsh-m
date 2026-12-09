@@ -54,9 +54,16 @@ import { probeWithRetries } from './contract.js';
 import { DeviceStore, keyFingerprint256, keyPin, normalizeDevicePublicKey } from './devices.js';
 import { FrameAudit } from './frame-audit.js';
 import { ensureHostIdentity } from './host-identity.js';
+import { normalizeLang, t } from './i18n.js';
 import { auditFilesStatus, buildNetlogZip } from './netlog-export.js';
-import { APPROVAL_CATEGORY, Notifier, pushTitleForSession } from './notifier.js';
-import { createHostTurnEventHandler, TurnWatcher } from './session-watcher.js';
+import { APPROVAL_CATEGORY, Notifier } from './notifier.js';
+import {
+  createHostApprovalEventHandler,
+  createHostQuestionEventHandler,
+  createHostTurnEventHandler,
+  QuestionWatcher,
+  TurnWatcher,
+} from './session-watcher.js';
 import { buildEndpoints, PairCodeService, PairingService, selectDeviceEndpoints, trimDeviceName } from './pairing.js';
 import { BonjourResponder } from './bonjour.js';
 import { QrRenderer } from './qr.js';
@@ -86,7 +93,7 @@ import { detectListLiteRequest, isSessionListEndpoint, LIST_LITE_HEADER, trimSes
 import { buildProjectedPage } from './proj-encode.js';
 
 const PLUGIN_NAME = 'dsh-m-link';
-const PLUGIN_VERSION = '2.27.1';
+const PLUGIN_VERSION = '2.29.0';
 const MUX_PATH = '/api/remote.mux';
 
 /**
@@ -639,6 +646,12 @@ export class LinkServer {
     this.notifier = undefined;
  /** task-5: host-side turn watcher (created in startInternal). */
     this.sessionWatcher = undefined;
+/**
+ * DEF-001 (DD-15): host-side answer-request watcher. Default-on (2s local
+ * `session/list` diff) so waiting-for-answer pushes reach a backgrounded or
+ * killed app; created in startInternal next to the turn watcher.
+ */
+    this.questionWatcher = undefined;
  /**
  * (push title): sessionId -> {title, blank} cache used to title
  * alert pushes with the triggering session's title. Seeded by watcher polls
@@ -654,6 +667,10 @@ export class LinkServer {
     this.hostEventDisposers = [];
  /** task-5b: true while the host session-event bus drives turn-end pushes. */
     this.hostTurnEventsActive = false;
+/** DEF-001 / DD-14: true while the same bus drives approval pushes. */
+    this.hostApprovalEventsActive = false;
+/** DEF-001 round 2 / AC-23: true while the same bus drives answer-request pushes. */
+    this.hostQuestionEventsActive = false;
     this.qr = undefined;
     this.pairing = undefined;
  /** M2a 8-digit pairing-code service (pairing.js PairCodeService). */
@@ -830,12 +847,25 @@ export class LinkServer {
       .filter((device) => typeof device.pushToken === 'string' && device.pushToken.length > 0);
   }
 
- /** Start/stop the turn watcher after a device or push-token change. */
+ /** Start/stop the push watchers after a device or push-token change. */
   syncSessionWatcher() {
     try {
       this.sessionWatcher?.sync?.();
     } catch (error) {
       log('turn watcher sync failed: ' + String(error?.message ?? error));
+    }
+    try {
+// DEF-001 round 2: the host `tool/call` subscription owns answer-request
+// pushes. The `session/list` poll is a fallback only — it reads the full list
+// every couple of seconds and the `userQuestions` projection never sees
+// blocking asks, so starting it while the host bus is live is pure cost.
+      if (this.hostQuestionEventsActive === true) {
+        this.questionWatcher?.stop?.();
+      } else {
+        this.questionWatcher?.sync?.();
+      }
+    } catch (error) {
+      log('question watcher sync failed: ' + String(error?.message ?? error));
     }
   }
 
@@ -879,21 +909,22 @@ export class LinkServer {
     if (this.disposed || typeof sessionId !== 'string' || sessionId.length === 0) return 0;
     if (this.notifier === undefined || this.devices === undefined) return 0;
     const info = titleInfo ?? this.pushTitleInfoFor?.(sessionId);
-    const title = pushTitleForSession(info, '未命名会话');
     let sent = 0;
     const targets = typeof this.pushTargets === 'function'
       ? this.pushTargets()
       : this.devices.active().filter((device) => typeof device.pushToken === 'string' && device.pushToken.length > 0);
     for (const device of targets) {
-      this.notifier.notify(device, {
+      // The notifier localizes the body + empty-title wording per device
+      // (`device.language`, C-2); the session title itself is user data.
+      const queued = this.notifier.notify(device, {
         kind: 'turn-end',
         collapseId: 'turn-end:' + sessionId,
-        title,
-        body: '回合结束',
+        titleInfo: info,
+        titleSessionId: sessionId,
         threadId: sessionId,
         data: { type: 'turn-end', sessionId },
       });
-      sent += 1;
+      if (queued !== false) sent += 1;
     }
     return sent;
   }
@@ -906,23 +937,113 @@ export class LinkServer {
     if (this.disposed || typeof sessionId !== 'string' || sessionId.length === 0) return 0;
     if (this.notifier === undefined || this.devices === undefined) return 0;
     const info = titleInfo ?? this.pushTitleInfoFor?.(sessionId);
-    const title = pushTitleForSession(info, '未命名会话');
     let sent = 0;
     const targets = typeof this.pushTargets === 'function'
       ? this.pushTargets()
       : this.devices.active().filter((device) => typeof device.pushToken === 'string' && device.pushToken.length > 0);
     for (const device of targets) {
-      this.notifier.notify(device, {
+      const queued = this.notifier.notify(device, {
         kind: 'failure',
         collapseId: 'turn-failure:' + sessionId,
-        title,
-        body: '回合失败',
+        titleInfo: info,
+        titleSessionId: sessionId,
         threadId: sessionId,
         data: { type: 'failure', sessionId },
       });
-      sent += 1;
+      if (queued !== false) sent += 1;
     }
     return sent;
+  }
+
+/**
+ * DEF-001 / DD-14: fan one `approval/asked` out to every push-token device.
+ *
+ * Host path payload follows C-4: `type/sessionId` (+ hostId/hostName added by
+ * the notifier) and **no `eventId` / no `aps.category`**, so iOS shows only the
+ * open action and never an allow/deny button that cannot answer (DEC-14).
+ * Dedupe happens once per approval event id and shares the frame path's
+ * `approval|<eventId>` key, so the two paths cannot double-push (AC-24).
+ *
+ * @returns {number} number of devices the alert was queued for
+ */
+  notifyApprovalAllDevices(sessionId, { approvalId, toolName } = {}) {
+    if (this.disposed || typeof sessionId !== 'string' || sessionId.length === 0) return 0;
+    if (typeof approvalId !== 'string' || approvalId.length === 0) return 0;
+    if (this.notifier === undefined || this.devices === undefined) return 0;
+    if (typeof this.notifier.dedupe === 'function' && this.notifier.dedupe('approval|' + approvalId) !== true) {
+      return 0;
+    }
+    let sent = 0;
+    const targets = typeof this.pushTargets === 'function'
+      ? this.pushTargets()
+      : this.devices.active().filter((device) => typeof device.pushToken === 'string' && device.pushToken.length > 0);
+    for (const device of targets) {
+      const queued = this.notifier.notify(device, {
+        kind: 'approval',
+        titleSessionId: sessionId,
+        bodyParams: { toolName },
+        threadId: sessionId,
+        data: { type: 'approval', sessionId },
+      });
+      if (queued !== false) sent += 1;
+    }
+    return sent;
+  }
+
+/**
+ * DEF-001 / DD-15: fan one newly active answer request out to every push device.
+ *
+ * Deep link is `sessionId` only (no event id); the app opens the session and
+ * reads the pending card from the live projection (DD-16). Dedupe key is
+ * `question|<sessionId>|<callId>` (会话 + 题目标识).
+ */
+  notifyQuestionAllDevices(sessionId, { callId, questionCount } = {}) {
+    if (this.disposed || typeof sessionId !== 'string' || sessionId.length === 0) return 0;
+    if (typeof callId !== 'string' || callId.length === 0) return 0;
+    if (this.notifier === undefined || this.devices === undefined) return 0;
+    const key = 'question|' + sessionId + '|' + callId;
+    if (typeof this.notifier.dedupe === 'function' && this.notifier.dedupe(key) !== true) return 0;
+    let sent = 0;
+    const targets = typeof this.pushTargets === 'function'
+      ? this.pushTargets()
+      : this.devices.active().filter((device) => typeof device.pushToken === 'string' && device.pushToken.length > 0);
+    for (const device of targets) {
+      const queued = this.notifier.notify(device, {
+        kind: 'question',
+        titleSessionId: sessionId,
+        bodyParams: { count: Number.isInteger(questionCount) ? questionCount : 0 },
+        threadId: sessionId,
+        data: {
+          type: 'question',
+          sessionId,
+          ...(Number.isInteger(questionCount) && questionCount > 0 ? { questionCount } : {}),
+        },
+      });
+      if (queued !== false) sent += 1;
+    }
+    return sent;
+  }
+
+/**
+ * Host-event approval delivery: refresh the title cache first so the push is
+ * titled with the triggering session (fire-and-forget from the event bus).
+ */
+  async deliverApprovalAlert(sessionId, ask) {
+    if (this.disposed === true || typeof sessionId !== 'string' || sessionId.length === 0) return 0;
+    try {
+      await this.refreshPushTitleCache();
+    } catch {
+ /* the title is best effort; the push must still go out */
+    }
+    return this.notifyApprovalAllDevices(sessionId, ask);
+  }
+
+/**
+ * DEF-001 / DD-15: host-driven answer-request delivery (called by
+ * QuestionWatcher for each newly active call).
+ */
+  deliverQuestionAlert(sessionId, ask) {
+    return this.notifyQuestionAllDevices(sessionId, ask);
   }
 
  /**
@@ -1030,14 +1151,15 @@ export class LinkServer {
 
  /**
  * Subscribe to the host's in-process session event bus. This is the primary
- * turn-end source: it fires for every session on this host, independent of
- * device connections and of which session any phone happens to follow.
+ * turn-end source and, since DEF-001 / DD-14, the primary **approval** source:
+ * it fires for every session on this host, independent of device connections
+ * and of which session any phone happens to follow.
  */
   subscribeHostTurnEvents() {
     if (this.hostEventDisposers.length > 0) return;
     const ctx = this.ctx;
     if (ctx === undefined || typeof ctx.on !== 'function') {
-      log('host event bus unavailable: turn-end notifications fall back to the frame watcher');
+      log('host event bus unavailable: turn-end/approval notifications fall back to the frame watcher');
       return;
     }
     const handler = createHostTurnEventHandler({
@@ -1053,6 +1175,20 @@ export class LinkServer {
       config: this.config.notifications,
       isEnabled: () => this.disposed !== true,
     });
+    const approvalHandler = createHostApprovalEventHandler({
+      notifyApproval: (sessionId, ask) => {
+        void this.deliverApprovalAlert(sessionId, ask);
+      },
+      config: this.config.notifications,
+      isEnabled: () => this.disposed !== true,
+    });
+    const questionHandler = createHostQuestionEventHandler({
+      notifyQuestion: (sessionId, ask) => {
+        void this.deliverQuestionAlert(sessionId, ask);
+      },
+      config: this.config.notifications,
+      isEnabled: () => this.disposed !== true,
+    });
     try {
  // `global: true` matches how the host's own packages listen: a scoped
  // context only receives its own sessions' events otherwise.
@@ -1063,15 +1199,32 @@ export class LinkServer {
     } catch (error) {
       log('session/event subscribe failed: ' + String(error?.message ?? error));
     }
+    try {
+      const dispose = ctx.on('session/event', approvalHandler, { global: true });
+      if (typeof dispose === 'function') this.hostEventDisposers.push(dispose);
+      this.hostApprovalEventsActive = true;
+      log('host session-event subscription active (approval notifications are event-driven)');
+    } catch (error) {
+      log('session/event approval subscribe failed: ' + String(error?.message ?? error));
+    }
+    try {
+      const dispose = ctx.on('session/event', questionHandler, { global: true });
+      if (typeof dispose === 'function') this.hostEventDisposers.push(dispose);
+      this.hostQuestionEventsActive = true;
+      log('host session-event subscription active (question notifications are event-driven)');
+    } catch (error) {
+      log('session/event question subscribe failed: ' + String(error?.message ?? error));
+    }
   }
 
  /**
  * One loopback `session/list` for the watcher and the push-title cache: the same
  * target the phone unary proxy uses, authenticated with a device peer cookie.
- * Only the small fields the watcher needs are trimmed out of each row
- * (`sessionId`/`running`/`title`/`blank`/`origin`/`parentSessionId`), so the
- * transient full projection object (up to ~1.5 MB) is dropped immediately and
- * neither the watcher nor the title cache holds list data.
+ * Only the small fields the watchers need are trimmed out of each row
+ * (`sessionId`/`running`/`title`/`blank`/`origin`/`parentSessionId` and, for
+ * DEF-001/DD-15, `userQuestions.active` reduced to `{callId, questionCount}`),
+ * so the transient full projection object (up to ~1.5 MB) is dropped
+ * immediately and neither watcher nor the title cache holds list data.
  *
  * `title` is the desktop card title (`projections.values.title`) — the
  * push-title source. `origin`/`parentSessionId` are kept so
@@ -1129,6 +1282,10 @@ export class LinkServer {
  * Keep only the fields the watcher / push-title cache needs from one
  * `session/list` row. `subagentCatalog` is kept so a push for a subagent can
  * use the same label the App's subagent list shows (catalog label wins).
+ *
+ * DEF-001 / DD-15: `projections.values.userQuestions.active` is kept (reduced
+ * to `{callId, questionCount}`) so the host-side QuestionWatcher can diff
+ * waiting-for-answer state without device frames. `settled` is not needed.
  */
   trimSessionListRows(items) {
     return (Array.isArray(items) ? items : [])
@@ -1143,6 +1300,22 @@ export class LinkServer {
                 : null))
               .filter((entry) => entry !== null)
           : undefined;
+        // Waiting-for-answer state: active call ids are unique per session and
+        // `questions.length` is the body's question count (DD-15).
+        const activeQuestions = Array.isArray(values?.userQuestions?.active)
+          ? values.userQuestions.active
+          : undefined;
+        const userQuestions = activeQuestions === undefined
+          ? undefined
+          : activeQuestions
+              .map((call) => (call !== null && typeof call === 'object'
+                && typeof call.callId === 'string' && call.callId.length > 0
+                ? {
+                    callId: call.callId,
+                    questionCount: Array.isArray(call.questions) ? call.questions.length : 0,
+                  }
+                : null))
+              .filter((call) => call !== null);
         return {
           sessionId: item.sessionId,
           running: item.running === true,
@@ -1152,6 +1325,7 @@ export class LinkServer {
           origin: typeof item.origin === 'string' ? item.origin : undefined,
           parentSessionId: typeof item.parentSessionId === 'string' ? item.parentSessionId : undefined,
           ...(catalog === undefined ? {} : { subagentCatalog: catalog }),
+          ...(userQuestions === undefined ? {} : { userQuestions }),
         };
       })
       .filter((item) => item !== null);
@@ -1402,6 +1576,15 @@ export class LinkServer {
  // task-5: while the TurnWatcher owns turn-end delivery (a push-token
  // device exists), the frame path must not push a second time.
       isTurnEndWatched: () => this.hostTurnEventsActive === true || this.sessionWatcher?.active === true,
+// DEF-001 (DD-14/DD-15): host paths own approval/question delivery; suppress
+// the frame path so one event never produces two notifications (AC-24). When
+// the host bus/subscription is unavailable the frame path stays the fallback
+// (DD-17: 宿主事件总线不可用时回退帧路径).
+      isApprovalWatched: () => this.hostApprovalEventsActive === true,
+// DEF-001 round 2: either host `tool/call` events or the polling fallback may
+// own question delivery; the frame path is suppressed only while one is active.
+      isQuestionWatched: () =>
+        this.hostQuestionEventsActive === true || this.questionWatcher?.active === true,
  // approval/question (and the frame-path turn-end/failure
  // fallback) are titled with the triggering session's title.
       resolveSessionTitle: (sessionId) => this.resolvePushTitle(sessionId),
@@ -1429,11 +1612,33 @@ export class LinkServer {
       log,
     });
     this.sessionWatcher.sync();
+// DEF-001 / DD-15: answer-request pushes also must not depend on the phone
+// following the session / being connected. This watcher diffs
+// `userQuestions.active` from the same loopback `session/list` read; it is on by
+// default (not gated by watchSessions/turnEnd) and owns question pushes while
+// active — the frame path is the fallback.
+    this.questionWatcher = new QuestionWatcher({
+      listDevices: () => this.watchableDevices(),
+      fetchSessionList: async (device) => {
+        const items = await this.fetchSessionListForWatcher(device);
+// Polls double as free title-cache refreshes for the push titles.
+        this.seedPushTitles(items);
+        return items;
+      },
+      notifyQuestion: (sessionId, ask) => this.deliverQuestionAlert(sessionId, ask),
+      isAvailable: () => this.disposed !== true && this.contract?.ok === true,
+      config: this.config.notifications,
+      log,
+    });
  // task-5b (user requirement): turn completion must be delivered even when the
  // App is not following the session / not running / killed. The host emits every
  // durable session event in-process — subscribe here instead of relying on the
  // device frame bridge (which only sees sessions the phone follows).
     this.subscribeHostTurnEvents();
+// DEF-001 round 2: `tool/call ask_user_question` events own answer-request
+// pushes (the `userQuestions` projection only tracks timed asks). Start the
+// polling fallback only when that host subscription is unavailable.
+    this.syncSessionWatcher();
     this.auth = new AuthService({ devices: this.devices, audit: this.audit, config: this.config.security, log });
     this.hostname = osHostname();
     this.lanIps = collectLanIps();
@@ -1996,11 +2201,11 @@ export class LinkServer {
       originOk = false;
     }
     if (originOk !== true) {
-      return { ok: false, state: 'config/invalid-origin', origin: null, port: null, pin: null, error: 'controlOrigin 必须是有效的 https:// 地址' };
+      return { ok: false, state: 'config/invalid-origin', origin: null, port: null, pin: null, error: 'controlOrigin must be a valid https:// origin' };
     }
     const pin = typeof activation.pin === 'string' ? activation.pin.trim() : '';
     if (!/^[A-Za-z0-9_-]{43,128}$/u.test(pin)) {
-      return { ok: false, state: 'config/invalid-pin', origin: null, port: null, pin: null, error: 'pin 必须是 43 字符以上的 base64url 字符串' };
+      return { ok: false, state: 'config/invalid-pin', origin: null, port: null, pin: null, error: 'pin must be a base64url string of at least 43 characters' };
     }
     const inlineSecret = typeof activation.secret === 'string' && activation.secret.trim().length >= 16 ? activation.secret.trim() : '';
     const requestedSecretFile = typeof activation.secretFile === 'string' ? activation.secretFile.trim() : '';
@@ -2439,7 +2644,7 @@ export class LinkServer {
         body: {
           ok: false,
           error: 'pair/bound',
-          message: 'this Mac is already bound to another phone; revoke it on the Mac (DSH-m 手机连接 → 已配对设备 → 撤销) before pairing a new one',
+          message: 'this Mac is already bound to another phone; revoke it on the Mac (DSH-m Phone Link → Paired devices → Revoke) before pairing a new one',
         },
       };
     }
@@ -2717,7 +2922,12 @@ export class LinkServer {
         renamed = true;
       }
     }
-    this.devices.setPushToken(device.deviceId, token, environment);
+    // C-2: the phone reports its App language with the push token; the device
+    // record persists it (`zh`/`en`, invalid/missing -> zh) and the notifier
+    // reads it to localize push bodies (AC-17). Old Apps omit the field, so the
+    // stored value stays untouched.
+    const language = typeof body?.language === 'string' ? body.language : undefined;
+    this.devices.setPushToken(device.deviceId, token, environment, language);
  // task-5: a newly push-capable device starts the host-side turn watcher.
     this.syncSessionWatcher();
     const fingerprint = tokenFingerprint(token);
@@ -2725,6 +2935,7 @@ export class LinkServer {
       deviceId: device.deviceId,
       tokenFingerprint: fingerprint,
       environment,
+      language: device.language,
       renamed,
  // Never the token itself: only the short fingerprint goes to the audit.
     });
@@ -4402,40 +4613,43 @@ export class LinkServer {
  * - `silent` (or `silent:true`): content-available background push, no banner.
  * - absent/`default`: the plain test notification.
  */
-  apnsTestVariant({ kind, silent, deepLink } = {}) {
+  apnsTestVariant({ kind, silent, deepLink, lang } = {}) {
     const link = deepLink ?? {};
+    // Server-owned copy: follows the desktop panel language (`x-dshm-lang`, C-3).
+    const language = normalizeLang(lang);
     if (silent === true || kind === 'silent') {
       return { silent: true, data: { type: 'sync', reason: 'test', ...link } };
     }
     if (kind === 'approval') {
       return {
-        title: '未命名会话',
-        body: '等待审批：bash（测试通知）',
+        title: t(language, 'push.title.unnamed'),
+        body: t(language, 'apnsTest.approval.body'),
         category: APPROVAL_CATEGORY,
         data: { type: 'approval', toolName: 'bash', eventId: 'test-event', ...link },
       };
     }
     if (kind === 'question') {
       return {
-        title: '未命名会话',
-        body: '等待作答 2 个问题（测试通知）',
+        title: t(language, 'push.title.unnamed'),
+        body: t(language, 'apnsTest.question.body'),
         data: { type: 'question', eventId: 'test-question', questionCount: 2, ...link },
       };
     }
     return {
-      title: 'DSH 测试通知',
-      body: '如果你看到这条通知，APNs 配置可用。',
+      title: t(language, 'apnsTest.default.title'),
+      body: t(language, 'apnsTest.default.body'),
       data: { type: 'test', ...link },
     };
   }
 
-  async apnsTest({ deviceToken, environment, sessionId, kind, silent } = {}) {
+  async apnsTest({ deviceToken, environment, sessionId, kind, silent, lang } = {}) {
     const info = this.apns.info();
     const topic = this.apns.topic ?? null;
+    const language = normalizeLang(lang);
  // Optional deep-link target: a real-device test push may carry a session id so
  // tapping the banner proves the notification-to-session path (task-4).
     const deepLink = typeof sessionId === 'string' && sessionId.trim().length > 0 ? { sessionId: sessionId.trim() } : {};
-    const variant = this.apnsTestVariant({ kind, silent, deepLink });
+    const variant = this.apnsTestVariant({ kind, silent, deepLink, lang: language });
     if (typeof deviceToken === 'string' && deviceToken.trim().length > 0) {
       const token = deviceToken.trim();
       if (!/^[0-9a-fA-F]{64,256}$/.test(token)) return { mode: info.mode, environment, topic, delivered: 0, probe: { error: 'push-token-invalid' }, results: [] };
@@ -4445,8 +4659,8 @@ export class LinkServer {
         topic,
         silent: variant.silent,
         category: variant.category,
-        title: variant.silent === true ? undefined : 'DSH-m APNs 探针',
-        body: variant.silent === true ? undefined : '这是一条 dummy token 探针通知。',
+        title: variant.silent === true ? undefined : t(language, 'apnsTest.probe.title'),
+        body: variant.silent === true ? undefined : t(language, 'apnsTest.probe.body'),
         data: variant.silent === true ? variant.data : { type: 'apns-test', probe: true, ...deepLink },
       });
       this.audit.record('apns.test', {
@@ -4516,8 +4730,11 @@ export class LinkServer {
   }
 
  /** Shared action dispatcher for the authenticated desktop route and the test debug route. */
-  async handleAdminAction(body) {
+  async handleAdminAction(body, options = {}) {
     const action = typeof body?.action === 'string' ? body.action : '';
+    // Server-owned text (export summary, APNs test pushes) follows the desktop
+    // language (`x-dshm-lang`, C-3); missing/invalid -> zh (DD-12/DD-17).
+    const lang = normalizeLang(options.lang);
     switch (action) {
       case 'status':
         return { ok: true, data: this.statusPayload() };
@@ -4614,6 +4831,7 @@ export class LinkServer {
           const payload = this.statusPayload();
           const data = buildNetlogZip({
             dir: this.dataDir,
+            lang,
             status: {
               pluginVersion: payload.version,
               hostId: payload.hostId,
@@ -4639,6 +4857,7 @@ export class LinkServer {
             sessionId: body.sessionId,
             kind: body.kind,
             silent: body.silent,
+            lang,
           }),
         };
       default:        return { ok: false, error: 'admin/unknown-action', message: action };
@@ -4788,6 +5007,12 @@ export class LinkServer {
  /* already stopped */
       }
       this.sessionWatcher = undefined;
+      try {
+        this.questionWatcher?.dispose?.();
+      } catch {
+ /* already stopped */
+      }
+      this.questionWatcher = undefined;
       for (const dispose of this.hostEventDisposers) {
         try {
           dispose();
@@ -4797,6 +5022,8 @@ export class LinkServer {
       }
       this.hostEventDisposers = [];
       this.hostTurnEventsActive = false;
+      this.hostApprovalEventsActive = false;
+      this.hostQuestionEventsActive = false;
       try {
         this.notifier?.dispose?.();
       } catch {

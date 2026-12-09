@@ -210,9 +210,11 @@ final class AppModel: ObservableObject {
     private var approvalActionTask: Task<Void, Never>?
     private var silentPushThrottle = SilentPushThrottle()
     private var toastDismissTask: Task<Void, Never>?
- /// 多 Mac（DD-09）：上一次已对**全部**档案广播过的 APNs token；只在首次取得 / 变更（或有待补报）时再广播，
- /// 避免每次回前台 `reRegister()` 都对所有 Mac 重发。
-    private var lastBroadcastPushToken: String?
+ /// 多 Mac（DD-09）：上一次已对**全部**档案广播过的「APNs token + 上报语言」键；只在首次取得 /
+ /// token 变更 / 语言变更（或有待补报）时再广播，避免每次回前台 `reRegister()` 都对所有 Mac 重发。
+ /// AC-17 / DD-11：语言随 token 一起上报，切 App 语言时其它 Mac 的设备记录也必须更新，
+ /// 所以去重键包含语言——只比 token 会让非当前 Mac 的推送正文停在旧语言。
+    private var lastBroadcastPushKey: String?
 
     init() {
  // task-2 diagnostic scaffold (env-gated): installs the keyboard-latency probe
@@ -374,8 +376,9 @@ final class AppModel: ObservableObject {
                 }
  // 多 Mac（DD-09 / AC-13）：token 首次取得 / 变更时对全部档案上报，其它 Mac 的推送才不会在 token 轮换后静默失效。
  // 非当前档案用一次性鉴权；失败的记为待补报，在该档案下次连接 / 探测成功时由连接层补发。
-                if token != self.lastBroadcastPushToken || !self.link.pendingPushTokenProfileIds.isEmpty {
-                    self.lastBroadcastPushToken = token
+                let broadcastKey = token + "#" + DSHMServerLanguage.current
+                if broadcastKey != self.lastBroadcastPushKey || !self.link.pendingPushTokenProfileIds.isEmpty {
+                    self.lastBroadcastPushKey = broadcastKey
                     let report = await self.link.broadcastPushToken(
                         token,
                         environment: self.push.apnsEnvironment,

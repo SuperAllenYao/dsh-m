@@ -467,7 +467,7 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings-language")
-            Text("切换后立即生效；英文翻译覆盖主要界面文案，工具/事件细节仍以中文展示。")
+            Text("切换后立即生效")
                 .font(Theme.Typography.label)
                 .foregroundStyle(Theme.Palette.textTertiary)
         }

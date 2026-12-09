@@ -1,6 +1,17 @@
 import Foundation
 import Network
 
+/// C-1 dependency: `AppLanguage.serverLanguageCode` (owned by the App-language
+/// registry in `Storage/AppLanguage.swift`). This helper is the single call site
+/// shared by outbound request headers (`x-dshm-lang`, C-3) and the APNs
+/// push-token registration body (DD-11): the in-app language decides, `.system`
+/// resolves to the system preference, and anything that is not English is `zh`.
+enum DSHMServerLanguage {
+    static var current: String {
+        AppLanguage.fromStored(UserDefaults.standard.string(forKey: "appLanguage")).serverLanguageCode
+    }
+}
+
 /// Minimal HTTPS/1.1 client on top of Network.framework.
 ///
 /// We deliberately do not use URLSession: the link origin uses a self-signed
@@ -161,10 +172,10 @@ final class HTTPSClient {
             case .ready:
                 self.sendRequest(request)
             case .failed(let error):
-                self.finish(.failure(LinkError.transport("连接 \(self.host):\(self.port) 失败：" + NetworkErrorInterpreter.message(for: error))))
+                self.finish(.failure(LinkError.transport(L10n.f("连接 %@:%@ 失败：%@", self.host, String(self.port), NetworkErrorInterpreter.message(for: error)))))
             case .waiting(let error):
  // TLS pin mismatch usually surfaces here as a cert/trust error.
-                self.finish(.failure(LinkError.transport("连接 \(self.host):\(self.port) 等待中：" + NetworkErrorInterpreter.message(for: error))))
+                self.finish(.failure(LinkError.transport(L10n.f("连接 %@:%@ 等待中：%@", self.host, String(self.port), NetworkErrorInterpreter.message(for: error)))))
             case .cancelled:
                 self.finish(.failure(LinkError.cancelled))
             default:
@@ -182,7 +193,7 @@ final class HTTPSClient {
         connection?.send(content: bytes, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             if let error {
-                self.finish(.failure(LinkError.transport("发送失败：" + NetworkErrorInterpreter.message(for: error))))
+                self.finish(.failure(LinkError.transport(L10n.f("发送失败：%@", NetworkErrorInterpreter.message(for: error)))))
                 return
             }
             self.receiveLoop()
@@ -204,7 +215,7 @@ final class HTTPSClient {
                 if let response = self.parser.finishOnClose() {
                     self.finish(.success(self.attachPin(response)))
                 } else {
-                    self.finish(.failure(LinkError.transport("接收失败：" + NetworkErrorInterpreter.message(for: error))))
+                    self.finish(.failure(LinkError.transport(L10n.f("接收失败：%@", NetworkErrorInterpreter.message(for: error)))))
                 }
                 return
             }
@@ -212,7 +223,7 @@ final class HTTPSClient {
                 if let response = self.parser.finishOnClose() {
                     self.finish(.success(self.attachPin(response)))
                 } else {
-                    self.finish(.failure(LinkError.transport("连接提前关闭")))
+                    self.finish(.failure(LinkError.transport(L10n.t("连接提前关闭"))))
                 }
                 return
             }
@@ -278,7 +289,7 @@ final class HTTPSClient {
  // Anything else (`identity`, empty) is already the wire body.
         let normalized = encoding.trimmingCharacters(in: .whitespaces).lowercased()
         guard normalized.isEmpty || normalized == "identity" else {
-            throw LinkError.transport("不支持的响应编码: \(encoding)")
+            throw LinkError.transport(L10n.f("不支持的响应编码: %@", encoding))
         }
         return response
     }
@@ -363,7 +374,7 @@ final class HTTPSClient {
         headers: [String: String] = [:]
     ) async throws -> JSONValue {
         guard let host = origin.host, !host.isEmpty else {
-            throw LinkError.transport("origin 无可解析 host: \(origin.absoluteString)")
+            throw LinkError.transport(L10n.f("origin 无可解析 host: %@", origin.absoluteString))
         }
         let port = UInt16(origin.port ?? 443)
         let envelope = ClientRequestEnvelope(method: endpoint, args: args)
@@ -390,7 +401,7 @@ final class HTTPSClient {
         do {
             decoded = try JSONDecoder().decode(ServerResponseEnvelope.self, from: response.body)
         } catch {
-            throw LinkError.malformedEnvelope("server-response 解析失败: \(error.localizedDescription)")
+            throw LinkError.malformedEnvelope(L10n.f("server-response 解析失败: %@", error.localizedDescription))
         }
         guard decoded.type == "server-response" else {
             throw LinkError.malformedEnvelope("type != server-response")
@@ -418,12 +429,16 @@ final class HTTPSClient {
         timeout: TimeInterval = 20
     ) async throws -> (status: Int, json: JSONValue, observedLeafPin: String?) {
         guard let host = origin.host, !host.isEmpty else {
-            throw LinkError.transport("origin 无可解析 host: \(origin.absoluteString)")
+            throw LinkError.transport(L10n.f("origin 无可解析 host: %@", origin.absoluteString))
         }
         let port = UInt16(origin.port ?? 443)
         var allHeaders = headers
         allHeaders["accept"] = allHeaders["accept"] ?? "application/json"
         allHeaders["accept-encoding"] = allHeaders["accept-encoding"] ?? "gzip"
+        // C-3: every unary call to the plugin carries the in-app language; an
+        // explicit caller header wins. The host ignores unknown headers, so old
+        // plugin builds keep working unchanged (DD-17).
+        allHeaders["x-dshm-lang"] = allHeaders["x-dshm-lang"] ?? DSHMServerLanguage.current
         var bodyData: Data?
         if let body {
             allHeaders["content-type"] = "application/json"
@@ -435,7 +450,7 @@ final class HTTPSClient {
         do {
             json = try JSONValue.jsonObject(from: response.body)
         } catch {
-            throw LinkError.malformedEnvelope("响应不是 JSON（HTTP \(response.status)）: \(response.bodyText.prefix(200))")
+            throw LinkError.malformedEnvelope(L10n.f("响应不是 JSON（HTTP %lld）: %@", response.status, String(response.bodyText.prefix(200))))
         }
         return (response.status, json, response.observedLeafPin)
     }
@@ -456,6 +471,10 @@ final class HTTPSClient {
         var allHeaders = headers
         allHeaders["accept"] = allHeaders["accept"] ?? "application/json"
         allHeaders["accept-encoding"] = allHeaders["accept-encoding"] ?? "gzip"
+        // C-3: every unary call to the plugin carries the in-app language; an
+        // explicit caller header wins. The host ignores unknown headers, so old
+        // plugin builds keep working unchanged (DD-17).
+        allHeaders["x-dshm-lang"] = allHeaders["x-dshm-lang"] ?? DSHMServerLanguage.current
         var bodyData: Data?
         if let body {
             allHeaders["content-type"] = "application/json"
@@ -468,7 +487,7 @@ final class HTTPSClient {
         do {
             json = try JSONValue.jsonObject(from: response.body)
         } catch {
-            throw LinkError.malformedEnvelope("响应不是 JSON（HTTP \(response.status)）: \(response.bodyText.prefix(200))")
+            throw LinkError.malformedEnvelope(L10n.f("响应不是 JSON（HTTP %lld）: %@", response.status, String(response.bodyText.prefix(200))))
         }
         return (response.status, json, response.observedLeafPin)
     }
@@ -488,7 +507,7 @@ final class HTTPSClient {
         headers: [String: String] = [:]
     ) async throws -> (status: Int, json: JSONValue?, body: String) {
         guard let host = origin.host, !host.isEmpty else {
-            throw LinkError.transport("origin 无可解析 host: \(origin.absoluteString)")
+            throw LinkError.transport(L10n.f("origin 无可解析 host: %@", origin.absoluteString))
         }
         let port = UInt16(origin.port ?? 443)
         var pathWithQuery = path

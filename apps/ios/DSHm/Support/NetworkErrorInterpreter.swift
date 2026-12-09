@@ -16,6 +16,12 @@ enum NetworkErrorInterpreter {
         if let linkError = error as? LinkError {
             return linkErrorMessage(linkError)
         }
+        if let p1Failure = error as? P1Failure {
+            return p1FailureMessage(p1Failure)
+        }
+        if let protocolError = error as? P1ProtocolError {
+            return p1ProtocolErrorMessage(protocolError)
+        }
         if let submitError = error as? UserQuestionSubmitError {
             return submitErrorMessage(submitError)
         }
@@ -67,6 +73,58 @@ enum NetworkErrorInterpreter {
             return L10n.t("已取消")
         case .timeout(let what):
             return L10n.f("超时: %@", what)
+        }
+    }
+
+ // MARK: - P1Failure (Net/P1Protocol.swift; display bridge only)
+
+    /// `P1Failure.userMessage` keeps the canonical zh-Hans text for netlog and
+    /// unit tests; every user-facing surface goes through this bridge so English
+    /// mode never shows raw Chinese protocol diagnostics.
+    private static func p1FailureMessage(_ failure: P1Failure) -> String {
+        /// `": <reason>"` suffix only when the peer supplied a close reason.
+        func closeSuffix(_ reason: String) -> String {
+            reason.isEmpty ? "" : ": \(reason)"
+        }
+        switch failure {
+        case .fallbackLegacy(let code, let reason):
+            return L10n.f("dsh-m/2 不可用（close %lld%@），回退旧连接", code, closeSuffix(reason))
+        case .authRetry(let code, let reason):
+            return L10n.f("dsh-m/2 认证失败（close %lld%@），重试认证", code, closeSuffix(reason))
+        case .helloRequired(let code, let reason):
+            return L10n.f("dsh-m/2 握手异常（close %lld%@）", code, closeSuffix(reason))
+        case .connectionConflict(let code, let reason):
+            return L10n.f("dsh-m/2 连接冲突（close %lld%@）", code, closeSuffix(reason))
+        case .upstreamClosed(let code, let reason):
+            return L10n.f("上游 mux 已断开（close %lld%@）", code, closeSuffix(reason))
+        case .bufferOverflow(let code, let reason):
+            return L10n.f("dsh-m/2 缓冲溢出（close %lld%@）", code, closeSuffix(reason))
+        case .frameTooLarge(let reason):
+            return L10n.f("dsh-m/2 帧过大：%@", reason)
+        case .socketClosed(let code, let reason):
+            return L10n.f("dsh-m/2 连接关闭（close %lld%@）", code, closeSuffix(reason))
+        case .protocolViolation(let message):
+            return L10n.f("dsh-m/2 协议异常：%@", message)
+        case .notConnected:
+            return L10n.t("连接未就绪")
+        case .timeout(let what):
+            return L10n.f("超时：%@", what)
+        case .cancelled:
+            return L10n.t("已取消")
+        case .rpcError(_, let error):
+            // Plugin-owned business error text stays as-is (server content).
+            return error.message.isEmpty ? error.code : "\(error.code): \(error.message)"
+        }
+    }
+
+ // MARK: - P1ProtocolError (Net/P1Protocol.swift; display bridge only)
+
+    private static func p1ProtocolErrorMessage(_ error: P1ProtocolError) -> String {
+        switch error {
+        case .violation(let message):
+            return L10n.f("dsh-m/2 协议异常：%@", message)
+        case .frameTooLarge(let bytes, let limit):
+            return L10n.f("dsh-m/2 单帧 %lldB 超过上限 %lldB", bytes, limit)
         }
     }
 

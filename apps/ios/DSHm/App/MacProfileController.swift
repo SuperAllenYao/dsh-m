@@ -843,7 +843,7 @@ final class MacProfileController {
             return try await seam(origin, apiToken)
         }
         guard let host = origin.host, !host.isEmpty else {
-            throw LinkError.transport("origin 无可解析 host: \(origin.absoluteString)")
+            throw LinkError.transport(L10n.f("origin 无可解析 host: %@", origin.absoluteString))
         }
         let request = HTTPRequest(
             method: "POST",

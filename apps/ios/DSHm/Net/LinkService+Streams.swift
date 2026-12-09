@@ -685,7 +685,7 @@ extension LinkService {
     /// 401（非 revoked）按当前路径同款重取一次 token 重试；`auth/revoked` 不重试。
     private func deliverPushToken(_ body: JSONValue, to profile: MacProfile) async -> PushTokenDelivery {
         let credentials = profile.credentials
-        guard let origin = credentials.originURL else { return .failed("origin 不可解析") }
+        guard let origin = credentials.originURL else { return .failed("origin not resolvable") }
         var apiToken: String
         do {
             apiToken = try await oneTimeAPIToken(for: credentials)
@@ -738,10 +738,13 @@ extension LinkService {
     }
 
     /// `POST /devices/push-token` 的请求体（当前路径与广播共用；`name` 截到 64 字）。
+    /// `language`（C-1/C-2，DD-11）：插件把设备语言持久化到 devices.json，推送正文
+    /// 按它取词典；旧插件忽略该字段（向后兼容）。
     static func pushTokenBody(hexToken: String, environment: String, name: String?) -> JSONValue {
         var fields: [String: JSONValue] = [
             "deviceToken": .string(hexToken),
             "environment": .string(environment),
+            "language": .string(DSHMServerLanguage.current),
         ]
         if let name, !name.isEmpty {
             fields["name"] = .string(String(name.prefix(64)))
@@ -1210,7 +1213,7 @@ enum P1UnaryMapping {
         do {
             envelope = try body.decode(ServerResponseEnvelope.self)
         } catch {
-            throw LinkError.malformedEnvelope("server-response 解析失败: \(error.localizedDescription)")
+            throw LinkError.malformedEnvelope(L10n.f("server-response 解析失败: %@", error.localizedDescription))
         }
         guard envelope.type == "server-response" else {
             throw LinkError.malformedEnvelope("type != server-response")

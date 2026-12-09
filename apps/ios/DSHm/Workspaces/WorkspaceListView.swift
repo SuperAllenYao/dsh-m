@@ -11,6 +11,9 @@ struct WorkspaceListView: View {
     /// 最近一次横滑结束时刻：抑制「滑动尾随 tap」把刚展开的 rail 关掉（真机缺陷）。
     @State private var lastSwipeEndAt = Date.distantPast
     @State private var showSettings = false
+    /// 「DSH 插件安装」指引（AC-01 / DD-05）：入口状态的本地 `@State`，与配对页入口各自独立，
+    /// 不写进 `AppModel` / `MacProfileController`，打开 / 关闭不影响连接状态（AC-16）。
+    @State private var showSetupGuide = false
     // MARK: 多 Mac（IMP-7；读 `app.macController`）
     /// 改名弹窗的目标档案（稿 #rename / #rename-alias）；非 nil 即弹出系统 alert。
     @State private var renameTarget: MacProfile?
@@ -95,10 +98,23 @@ struct WorkspaceListView: View {
         chromeList
         .sheet(isPresented: $showSettings) {
             #if DEBUG
-            SettingsView(debugInitialRoute: settingsDebugRoute).environmentObject(app)
+            SettingsView(debugInitialRoute: settingsDebugRoute)
+                .environmentObject(app)
+                .environment(\.locale, app.language.locale ?? Locale.current)
+                .id(app.language)
             #else
-            SettingsView().environmentObject(app)
+            SettingsView()
+                .environmentObject(app)
+                .environment(\.locale, app.language.locale ?? Locale.current)
+                .id(app.language)
             #endif
+        }
+        // AC-01：首页菜单「DSH 插件安装」打开全屏指引弹层（DD-05：本视图自己的 `@State`）。
+        .sheet(isPresented: $showSetupGuide) {
+            SetupGuideView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+                .presentationBackground(Theme.Palette.background)
         }
         .task {
             // task-2 (reconnect < 1s): t0 = page enter. Cancels a pending backoff
@@ -507,6 +523,22 @@ struct WorkspaceListView: View {
                         Label("设置", systemImage: "gearshape")
                     }
                     .accessibilityIdentifier("workspace-menu-settings")
+                    // AC-01 / DD-01：「设置」之后插入「DSH 插件安装」，原有五项不动。
+                    // 系统菜单项只渲染标题 + SF Symbol：自定义 HStack（角标块）会被吞成不可点的空行，
+                    // 字号 / 前景色 / `.badge` 也都被忽略，所以「新」角标以标题后缀呈现，
+                    // 并用 accessibilityLabel 把标签固定回「DSH 插件安装」（角标是装饰，不并入标签匹配）。
+                    // `.tint` 仍生效（只染图标），让新入口的图标取 accent，对齐设计稿的强调项。
+                    Button {
+                        showSetupGuide = true
+                    } label: {
+                        Label(
+                            L10n.t(SetupGuideContent.headerTitleKey) + " " + L10n.t("新"),
+                            systemImage: "puzzlepiece.extension"
+                        )
+                    }
+                    .tint(Theme.Palette.accent)
+                    .accessibilityIdentifier("workspace-menu-guide")
+                    .accessibilityLabel(L10n.t(SetupGuideContent.headerTitleKey))
                     Button {
                         app.link.reconnectNow()
                     } label: {

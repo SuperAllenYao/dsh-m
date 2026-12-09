@@ -10,6 +10,7 @@
  */
 
 import { CODES, DeployError } from './errors.js';
+import { DEFAULT_LANG, tr } from '../i18n.js';
 import {
   parseBridgeRangeFromConfig,
   parseControlPortFromListen,
@@ -122,9 +123,14 @@ export function parseSnapshotOutput(stdout) {
  * 调用方：engine.stepDiscover / stepFinalize；真值：parseSnapshotOutput 的返回值。
  * @param {{units?: string[], ports?: string[], etc?: string[], root?: string[]}} snapshot
  */
-export function describeSnapshot(snapshot) {
+export function describeSnapshot(snapshot, lang = DEFAULT_LANG) {
   const n = (list) => String(Array.isArray(list) ? list.length : 0);
-  return n(snapshot?.units) + ' 个 systemd 服务 / ' + n(snapshot?.ports) + ' 个监听端口 / ' + n(snapshot?.etc) + ' 个 /etc 条目 / ' + n(snapshot?.root) + ' 个 /root 条目';
+  return tr(lang, '{units} 个 systemd 服务 / {ports} 个监听端口 / {etc} 个 /etc 条目 / {root} 个 /root 条目', {
+    units: n(snapshot?.units),
+    ports: n(snapshot?.ports),
+    etc: n(snapshot?.etc),
+    root: n(snapshot?.root),
+  });
 }
 
 /** Normalize `uname -m` to the plugin asset target arch. */
@@ -325,11 +331,11 @@ export function compareVersions(a, b) {
  * @param {string|undefined} localVersion
  * @returns {{kind: 'fresh'|'join'|'upgrade'|'keep', versionNote?: string}}
  */
-export function classifyDeployment(existing, localVersion) {
+export function classifyDeployment(existing, localVersion, lang = DEFAULT_LANG) {
   if (existing.installed !== true) return { kind: 'fresh' };
   const serverVersion = typeof existing.version === 'string' && existing.version.trim().length > 0 ? existing.version.trim() : undefined;
   if (serverVersion === undefined) {
-    return { kind: 'join', versionNote: '服务器上的 dshm-relay 版本未知（极老版本没有 version 命令）：按同版本接入，不改动服务器。' };
+    return { kind: 'join', versionNote: tr(lang, '服务器上的 dshm-relay 版本未知（极老版本没有 version 命令）：按同版本接入，不改动服务器。') };
   }
   const order = compareVersions(localVersion, serverVersion);
   if (order > 0) return { kind: 'upgrade' };
@@ -372,47 +378,47 @@ export const SUPPORTED_OS_IDS = ['ubuntu', 'debian', 'centos', 'rhel', 'rocky', 
  * warnings: string[],
  * }}
  */
-export function assessPreflight({ facts, input, assets }) {
+export function assessPreflight({ facts, input, assets, lang = DEFAULT_LANG }) {
  /** @type {{code: string, message: string, hint?: string}[]} */
   const errors = [];
  /** @type {string[]} */
   const warnings = [];
   const arch = normalizeArch(facts.unameM);
   if (facts.unameS !== 'Linux') {
-    errors.push({ code: CODES.hostUnsupportedOs, message: '目标服务器不是 Linux（检测到 ' + String(facts.unameS || '未知') + '）', hint: '一键部署只支持 Linux + systemd（已验证 Ubuntu 22.04/24.04）。' });
+    errors.push({ code: CODES.hostUnsupportedOs, message: tr(lang, '目标服务器不是 Linux（检测到 {os}）', { os: String(facts.unameS || tr(lang, '未知')) }), hint: tr(lang, '一键部署只支持 Linux + systemd（已验证 Ubuntu 22.04/24.04）。') });
   }
   if (arch === undefined) {
-    errors.push({ code: CODES.hostUnsupportedArch, message: '不支持的 CPU 架构：' + String(facts.unameM || '未知'), hint: '目前内置 linux-amd64 / linux-arm64 两个版本的 relay 二进制。' });
+    errors.push({ code: CODES.hostUnsupportedArch, message: tr(lang, '不支持的 CPU 架构：{arch}', { arch: String(facts.unameM || tr(lang, '未知')) }), hint: tr(lang, '目前内置 linux-amd64 / linux-arm64 两个版本的 relay 二进制。') });
   } else if (assets !== undefined && Array.isArray(assets.targets) && !assets.targets.includes(assetTarget(arch))) {
-    errors.push({ code: CODES.assetsUnavailable, message: '插件内缺少 linux-' + arch + ' 的 relay 二进制', hint: '在仓库执行 bash packages/dsh-m-relay/scripts/build-release.sh 后重试。' });
+    errors.push({ code: CODES.assetsUnavailable, message: tr(lang, '插件内缺少 linux-{arch} 的 relay 二进制', { arch }), hint: tr(lang, '在仓库执行 bash packages/dsh-m-relay/scripts/build-release.sh 后重试。') });
   }
   const osId = String(facts.os?.ID ?? '').toLowerCase();
   if (arch !== undefined && !facts.systemd.present) {
-    errors.push({ code: CODES.hostNoSystemd, message: '服务器没有可用的 systemd', hint: '当前只支持 systemd 管理的 Linux 发行版；容器/精简系统请手工部署。' });
+    errors.push({ code: CODES.hostNoSystemd, message: tr(lang, '服务器没有可用的 systemd'), hint: tr(lang, '当前只支持 systemd 管理的 Linux 发行版；容器/精简系统请手工部署。') });
   }
   if (osId.length > 0 && !SUPPORTED_OS_IDS.includes(osId)) {
-    warnings.push('发行版 ' + (facts.os?.PRETTY_NAME ?? osId) + ' 未在验证范围内；只要 systemd + 基础命令可用即可尝试。');
+    warnings.push(tr(lang, '发行版 {distro} 未在验证范围内；只要 systemd + 基础命令可用即可尝试。', { distro: facts.os?.PRETTY_NAME ?? osId }));
   }
   if (facts.privilege.isRoot !== true && facts.privilege.sudoOk !== true) {
-    errors.push({ code: CODES.hostNoSudo, message: '登录用户不是 root 且没有免密 sudo 权限', hint: '请使用 root，或给该用户配置 sudo 免密（NOPASSWD）。' });
+    errors.push({ code: CODES.hostNoSudo, message: tr(lang, '登录用户不是 root 且没有免密 sudo 权限'), hint: tr(lang, '请使用 root，或给该用户配置 sudo 免密（NOPASSWD）。') });
   }
   if (typeof facts.memoryMb === 'number' && facts.memoryMb < 128) {
-    errors.push({ code: 'host/low-memory', message: '服务器内存过小（' + String(facts.memoryMb) + 'MB）', hint: 'relay 空载约 10–20MB，但建议至少 256MB。' });
+    errors.push({ code: 'host/low-memory', message: tr(lang, '服务器内存过小（{memory}MB）', { memory: String(facts.memoryMb) }), hint: tr(lang, 'relay 空载约 10–20MB，但建议至少 256MB。') });
   } else if (typeof facts.memoryMb === 'number' && facts.memoryMb < 256) {
-    warnings.push('服务器内存 ' + String(facts.memoryMb) + 'MB，relay 空载约 10–20MB，可运行但余量偏小。');
+    warnings.push(tr(lang, '服务器内存 {memory}MB，relay 空载约 10–20MB，可运行但余量偏小。', { memory: String(facts.memoryMb) }));
   }
   if (typeof facts.diskAvailableKb === 'number' && facts.diskAvailableKb < 100 * 1024) {
-    errors.push({ code: CODES.hostLowDisk, message: '根分区可用空间不足 100MB（当前 ' + String(Math.floor((facts.diskAvailableKb ?? 0) / 1024)) + 'MB）', hint: '清理磁盘后重试。' });
+    errors.push({ code: CODES.hostLowDisk, message: tr(lang, '根分区可用空间不足 100MB（当前 {disk}MB）', { disk: String(Math.floor((facts.diskAvailableKb ?? 0) / 1024)) }), hint: tr(lang, '清理磁盘后重试。') });
   } else if (typeof facts.diskAvailableKb === 'number' && facts.diskAvailableKb < 200 * 1024) {
-    warnings.push('根分区可用空间不足 200MB，建议清理后部署。');
+    warnings.push(tr(lang, '根分区可用空间不足 200MB，建议清理后部署。'));
   }
   const hasHash = facts.tools.includes('sha256sum') || facts.tools.includes('openssl');
-  if (!hasHash) errors.push({ code: CODES.hostMissingTools, message: '服务器缺少 sha256sum/openssl，无法校验上传的二进制', hint: '安装 coreutils 后重试。' });
-  if (!facts.tools.includes('curl')) warnings.push('服务器缺少 curl：本机 healthz 自检将改用 relay 二进制自身的 doctor 命令。');
+  if (!hasHash) errors.push({ code: CODES.hostMissingTools, message: tr(lang, '服务器缺少 sha256sum/openssl，无法校验上传的二进制'), hint: tr(lang, '安装 coreutils 后重试。') });
+  if (!facts.tools.includes('curl')) warnings.push(tr(lang, '服务器缺少 curl：本机 healthz 自检将改用 relay 二进制自身的 doctor 命令。'));
   const existing = facts.existingRelay;
   const mode = existing.installed ? 'upgrade' : 'fresh';
   const localVersion = typeof assets?.version === 'string' ? assets.version : undefined;
-  const classified = classifyDeployment(existing, localVersion);
+  const classified = classifyDeployment(existing, localVersion, lang);
   const kind = classified.kind;
   const versionNote = classified.versionNote;
   const hostsAtDiscover = typeof existing.health?.hosts === 'number' ? existing.health.hosts : undefined;
@@ -429,7 +435,7 @@ export function assessPreflight({ facts, input, assets }) {
   if (mode === 'upgrade') {
     const config = parseExistingRelayConfig(existing.configText);
     if (config === undefined) {
-      errors.push({ code: 'relay/config-unreadable', message: '检测到已安装 dshm-relay，但无法读取 /etc/dshm-relay/relay.yaml', hint: '请用 root 或具备 sudo 的用户重试。' });
+      errors.push({ code: 'relay/config-unreadable', message: tr(lang, '检测到已安装 dshm-relay，但无法读取 /etc/dshm-relay/relay.yaml'), hint: tr(lang, '请用 root 或具备 sudo 的用户重试。') });
     } else {
       const serverHost = config.publicHost?.trim();
       const sameAddress = serverHost === undefined || normalizeAddress(serverHost) === normalizeAddress(input.host);
@@ -438,13 +444,13 @@ export function assessPreflight({ facts, input, assets }) {
           ? { pending: false, to: input.host, reason: 'already-current' }
           : { pending: true, from: serverHost, to: input.host, reason: 'address-changed' };
         if (addressUpdate.pending === true) {
-          warnings.push('更新对外地址：' + String(serverHost) + ' → ' + input.host + '，将重新生成 relay 证书与 secret（pin 变化，所有手机需重新扫码服务器配置，其它 Mac 需更新配置）。');
+          warnings.push(tr(lang, '更新对外地址：{from} → {to}，将重新生成 relay 证书与 secret（pin 变化，所有手机需重新扫码服务器配置，其它 Mac 需更新配置）。', { from: String(serverHost), to: input.host }));
         } else {
-          warnings.push('服务器对外地址已经是 ' + input.host + '，无需更新。');
+          warnings.push(tr(lang, '服务器对外地址已经是 {host}，无需更新。', { host: input.host }));
         }
       } else if (sameAddress === false) {
-        addressNote = { input: input.host, server: String(serverHost), text: '你填的是 ' + input.host + '，服务器对外地址是 ' + String(serverHost) };
-        warnings.push(addressNote.text + '：已按服务器对外地址接入，服务器上的服务不改动。若服务器地址确实变了，请使用「更新对外地址」。');
+        addressNote = { input: input.host, server: String(serverHost), text: tr(lang, '你填的是 {input}，服务器对外地址是 {server}', { input: input.host, server: String(serverHost) }) };
+        warnings.push(tr(lang, '{note}：已按服务器对外地址接入，服务器上的服务不改动。若服务器地址确实变了，请使用「更新对外地址」。', { note: addressNote.text }));
       }
       // Unless the user is updating the address, the tunnel joins with the
       // server's verbatim publicHost — never with the typed spelling (BASIS-30:
@@ -453,47 +459,47 @@ export function assessPreflight({ facts, input, assets }) {
       controlPort = config.controlPort;
       bridgeRange = config.bridgeRange;
       if (Array.isArray(facts.listeningPorts) && controlPort !== undefined && facts.listeningPorts.includes(controlPort) && existing.active !== true) {
-        warnings.push('控制端口 ' + String(controlPort) + ' 已被其它进程占用，但 dshm-relay 未运行。');
+        warnings.push(tr(lang, '控制端口 {port} 已被其它进程占用，但 dshm-relay 未运行。', { port: String(controlPort) }));
       }
-      const state = existing.active ? '运行中' : '未运行';
-      const online = typeof hostsAtDiscover === 'number' ? ' · 已接入 ' + String(hostsAtDiscover) + ' 台 Mac' : '';
+      const state = tr(lang, existing.active ? '运行中' : '未运行');
+      const online = typeof hostsAtDiscover === 'number' ? tr(lang, '· 已接入 {count} 台 Mac', { count: String(hostsAtDiscover) }) : '';
       if (addressUpdate?.pending === true) {
-        warnings.push('检测到已有 dshm-relay（' + state + '）' + online + '：更新对外地址会重启 relay。');
+        warnings.push(tr(lang, '检测到已有 dshm-relay（{state}）{online}：更新对外地址会重启 relay。', { state, online }));
       } else if (kind === 'join') {
         warnings.push(
           versionNote !== undefined
-            ? '检测到已有 dshm-relay（' + state + '）' + online + '，版本未知：不上传、不安装、不重启，直接接入。'
-            : '检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，与本机版本一致：不上传、不安装、不重启，直接接入。' + online,
+            ? tr(lang, '检测到已有 dshm-relay（{state}）{online}，版本未知：不上传、不安装、不重启，直接接入。', { state, online })
+            : tr(lang, '检测到已有 dshm-relay（{state}）v{version}，与本机版本一致：不上传、不安装、不重启，直接接入。{online}', { state, version: String(serverVersion), online }),
         );
       } else if (kind === 'upgrade') {
-        warnings.push('检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，本机 v' + String(localVersion) + ' 较新：升级服务器（服务会重启，已接入的 Mac 会短暂重连）。' + online);
+        warnings.push(tr(lang, '检测到已有 dshm-relay（{state}）v{version}，本机 v{local} 较新：升级服务器（服务会重启，已接入的 Mac 会短暂重连）。{online}', { state, version: String(serverVersion), local: String(localVersion), online }));
       } else {
-        warnings.push('检测到已有 dshm-relay（' + state + '）v' + String(serverVersion) + '，比本机（v' + String(localVersion) + '）新：保持不动，本机直接接入。' + online);
+        warnings.push(tr(lang, '检测到已有 dshm-relay（{state}）v{version}，比本机（v{local}）新：保持不动，本机直接接入。{online}', { state, version: String(serverVersion), local: String(localVersion), online }));
       }
     }
   } else {
     const occupied = new Set(facts.listeningPorts ?? []);
     controlPort = pickControlPort(occupied, { preferred: input.controlPort, rng: input.rng });
     if (controlPort === undefined) {
-      errors.push({ code: CODES.portNoneAvailable, message: '找不到可用的控制端口（443/8443/9443 及随机高位端口均被占用）', hint: '在高级选项里指定一个空闲端口。' });
+      errors.push({ code: CODES.portNoneAvailable, message: tr(lang, '找不到可用的控制端口（443/8443/9443 及随机高位端口均被占用）'), hint: tr(lang, '在高级选项里指定一个空闲端口。') });
     }
     const bridgePreferred = typeof input.bridgeRange === 'string' ? parsePortRange(input.bridgeRange) : undefined;
     if (input.bridgeRange !== undefined && bridgePreferred === undefined) {
-      errors.push({ code: CODES.inputInvalid, message: 'bridge 端口段格式应为 start-end，例如 30000-30009', hint: '检查高级选项里的端口段。' });
+      errors.push({ code: CODES.inputInvalid, message: tr(lang, 'bridge 端口段格式应为 start-end，例如 30000-30009'), hint: tr(lang, '检查高级选项里的端口段。') });
     }
     bridgeRange = pickBridgeRange(occupied, { start: bridgePreferred?.start, end: bridgePreferred?.end, controlPort, rng: input.rng });
     if (bridgeRange === undefined) {
-      errors.push({ code: CODES.portNoneAvailable, message: '找不到可用的 bridge 端口段', hint: '在高级选项里指定一段空闲的 TCP 端口段，并在云安全组放行。' });
+      errors.push({ code: CODES.portNoneAvailable, message: tr(lang, '找不到可用的 bridge 端口段'), hint: tr(lang, '在高级选项里指定一段空闲的 TCP 端口段，并在云安全组放行。') });
     }
     if (controlPort !== undefined && controlPort !== 443) {
-      warnings.push('443 端口被占用，控制端口将使用 ' + String(controlPort) + '；需要在云安全组/防火墙放行 TCP ' + String(controlPort) + '。');
+      warnings.push(tr(lang, '443 端口被占用，控制端口将使用 {port}；需要在云安全组/防火墙放行 TCP {port}。', { port: String(controlPort) }));
     }
   }
   if (controlPort !== undefined && controlPort < 1024) {
-    warnings.push('控制端口 ' + String(controlPort) + ' 需要 CAP_NET_BIND_SERVICE（systemd unit 已声明）。');
+    warnings.push(tr(lang, '控制端口 {port} 需要 CAP_NET_BIND_SERVICE（systemd unit 已声明）。', { port: String(controlPort) }));
   }
   if (input.controlPort !== undefined && mode === 'upgrade' && controlPort !== input.controlPort) {
-    warnings.push('已有部署的控制端口为 ' + String(controlPort) + '，本次忽略高级选项里的 ' + String(input.controlPort) + '（升级不换端口）。');
+    warnings.push(tr(lang, '已有部署的控制端口为 {port}，本次忽略高级选项里的 {option}（升级不换端口）。', { port: String(controlPort), option: String(input.controlPort) }));
   }
   const bridgeDisplay = bridgeRange === undefined ? undefined : String(bridgeRange.start) + '-' + String(bridgeRange.end);
   // join/keep touch nothing on the server — unless the user asked for an address

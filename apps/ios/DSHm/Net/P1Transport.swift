@@ -363,7 +363,7 @@ final class P1Channel {
     @discardableResult
     func connect(auth: P1Auth, resume: P1ResumeCursor? = nil) async throws -> P1Welcome {
         guard state == .idle || state == .closed else {
-            throw P1Failure.protocolViolation("连接状态非法: \(state)")
+            throw P1Failure.protocolViolation(L10n.f("连接状态非法: %@", String(describing: state)))
         }
  // Validate (and serialize) hello before touching the network.
         let helloText = try P1FrameCodec.encodeText(
@@ -477,7 +477,7 @@ final class P1Channel {
  /// parity); the table is emptied before the callbacks run so a handler that
  /// calls `cancel()` cannot re-trigger anything.
     func discardAllStreams(
-        reason: String = "dsh-m/2 流表已丢弃",
+        reason: String = L10n.t("dsh-m/2 流表已丢弃"),
         closeCode: Int = P1CloseCode.abnormalClosure.rawValue
     ) {
         let dropped = streams
@@ -509,7 +509,7 @@ final class P1Channel {
                     self.state = .closed
                     let failure = P1Failure.socketClosed(
                         code: P1CloseCode.abnormalClosure.rawValue,
-                        reason: "hello 发送失败"
+                        reason: L10n.t("hello 发送失败")
                     )
                     self.lastFailure = failure
                     close?.close(code: P1CloseCode.normalClosure.rawValue, reason: "hello send failed")
@@ -531,7 +531,7 @@ final class P1Channel {
             try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.abortConnecting(
-                .timeout("等待 welcome（hello 超时）"),
+                .timeout(L10n.t("等待 welcome（hello 超时）")),
                 closeCode: P1CloseCode.helloRequired.rawValue
             )
         }
@@ -683,7 +683,7 @@ final class P1Channel {
     ) throws -> P1ProjectedStream {
         guard state == .ready, socket != nil else { throw P1Failure.notConnected }
         guard projV1Negotiated else {
-            throw P1ProtocolError.violation("projV1 未协商，不能请求投影帧")
+            throw P1ProtocolError.violation(L10n.t("projV1 未协商，不能请求投影帧"))
         }
         let id = UUID().uuidString.lowercased()
         let text = try P1FrameCodec.encodeText(
@@ -763,14 +763,14 @@ final class P1Channel {
         let header = frame.header
         if request.nextFrame == 0 {
             guard header.f == 0 else {
-                throw P1ProtocolError.violation("projV1: 首帧下标非 0（f=\(header.f)）")
+                throw P1ProtocolError.violation(L10n.f("projV1: 首帧下标非 0（f=%@）", String(describing: header.f)))
             }
             request.totalFrames = header.frames
             request.expectedRecords = header.records
             request.hasMore = header.hasMore ?? false
         }
         guard header.f == request.nextFrame else {
-            throw P1ProtocolError.violation("projV1: 帧下标跳变（期望 \(request.nextFrame)，收到 \(header.f)）")
+            throw P1ProtocolError.violation(L10n.f("projV1: 帧下标跳变（期望 %@，收到 %@）", String(describing: request.nextFrame), String(describing: header.f)))
         }
         request.nextFrame += 1
         if let total = request.totalFrames, total == 0 {
@@ -790,11 +790,11 @@ final class P1Channel {
         guard let total = request.totalFrames, request.nextFrame >= total else { return }
         if let expected = request.expectedRecords, expected != request.receivedRecords {
             throw P1ProtocolError.violation(
-                "projV1: 记录数与 header.records 不符（期望 \(expected)，收到 \(request.receivedRecords)）"
+                L10n.f("projV1: 记录数与 header.records 不符（期望 %@，收到 %@）", String(describing: expected), String(describing: request.receivedRecords))
             )
         }
         if let lastFrameHasMore = request.lastFrameHasMore, lastFrameHasMore != request.hasMore {
-            throw P1ProtocolError.violation("projV1: 首帧与末帧 hasMore 不一致")
+            throw P1ProtocolError.violation(L10n.t("projV1: 首帧与末帧 hasMore 不一致"))
         }
         let pageHasMore = request.lastFrameHasMore ?? request.hasMore
         request.continuation.yield(.completed(frames: total, records: request.receivedRecords, hasMore: pageHasMore))
@@ -830,10 +830,10 @@ final class P1Channel {
     ) throws -> P1StreamHandle {
         guard state == .ready, socket != nil else { throw P1Failure.notConnected }
         guard streams[streamId] == nil else {
-            throw P1ProtocolError.violation("streamId 重复: \(streamId)")
+            throw P1ProtocolError.violation(L10n.f("streamId 重复: %@", String(describing: streamId)))
         }
         guard !streamId.isEmpty else {
-            throw P1ProtocolError.violation("streamId 不能为空")
+            throw P1ProtocolError.violation(L10n.t("streamId 不能为空"))
         }
         let text = try P1FrameCodec.encodeText(
             .mux(.open(streamId: streamId, endpoint: endpoint, args: args)),
@@ -910,7 +910,7 @@ final class P1Channel {
  // Not expected from a real transport (see `P1Socket`), but keep the
  // handshake robust: buffer and flush once the continuation is installed.
             guard inboundBeforeWelcome.count < 8 else {
-                violate(P1ProtocolError.violation("welcome 前收到过多帧"))
+                violate(P1ProtocolError.violation(L10n.t("welcome 前收到过多帧")))
                 return
             }
             inboundBeforeWelcome.append(text)
@@ -944,9 +944,9 @@ final class P1Channel {
                 requiresGzipNegotiation: true
             )
         case .some(let version):
-            violate(P1ProtocolError.violation("binary 帧版本不支持: \(version)"))
+            violate(P1ProtocolError.violation(L10n.f("binary 帧版本不支持: %@", String(describing: version))))
         case .none:
-            violate(P1ProtocolError.violation("binary 空帧"))
+            violate(P1ProtocolError.violation(L10n.t("binary 空帧")))
         }
     }
 
@@ -1013,7 +1013,7 @@ final class P1Channel {
             return
         }
         guard projV1Negotiated else {
-            violate(P1ProtocolError.violation("未协商 projV1 却收到 0x02 投影帧"))
+            violate(P1ProtocolError.violation(L10n.t("未协商 projV1 却收到 0x02 投影帧")))
             return
         }
         applyProjectedFrame(frame)
@@ -1112,7 +1112,7 @@ final class P1Channel {
                 return
             }
             guard gzipNegotiated else {
-                violate(P1ProtocolError.violation("未协商 gzip 却收到 binary 帧"))
+                violate(P1ProtocolError.violation(L10n.t("未协商 gzip 却收到 binary 帧")))
                 return
             }
         }
@@ -1126,7 +1126,7 @@ final class P1Channel {
 
     private func deferBeforeWelcome(_ item: DeferredInbound) {
         guard deferredBeforeWelcome.count < 8 else {
-            violate(P1ProtocolError.violation("welcome 前收到过多帧"))
+            violate(P1ProtocolError.violation(L10n.t("welcome 前收到过多帧")))
             return
         }
         deferredBeforeWelcome.append(item)
@@ -1141,13 +1141,13 @@ final class P1Channel {
             switch item {
             case .frame(let frame, let rawText):
                 guard gzipNegotiated else {
-                    violate(P1ProtocolError.violation("未协商 gzip 却收到 binary 帧"))
+                    violate(P1ProtocolError.violation(L10n.t("未协商 gzip 却收到 binary 帧")))
                     return
                 }
                 applyFrame(frame, rawText: rawText)
             case .projected(let frame):
                 guard projV1Negotiated else {
-                    violate(P1ProtocolError.violation("未协商 projV1 却收到 0x02 投影帧"))
+                    violate(P1ProtocolError.violation(L10n.t("未协商 projV1 却收到 0x02 投影帧")))
                     return
                 }
                 applyProjectedFrame(frame)
@@ -1200,7 +1200,7 @@ final class P1Channel {
 
     private func handleWelcome(_ welcome: P1Welcome) {
         guard state == .connecting, self.welcome == nil else {
-            violate(P1ProtocolError.violation("非预期 welcome（状态 \(state)）"))
+            violate(P1ProtocolError.violation(L10n.f("非预期 welcome（状态 %@）", String(describing: state))))
             return
         }
         helloTimeoutTask?.cancel()
@@ -1226,12 +1226,12 @@ final class P1Channel {
  // handles (legacy `RemoteMux` parity) so the business layer can nil
  // its references before the generation bump re-opens them; the
  // descriptors stay for the caller's own bookkeeping.
-            let why = welcome.resume.reason.map { "（\($0)）" } ?? ""
+            let why = welcome.resume.reason.map { L10n.f("（%@）", String(describing: $0)) } ?? ""
             lastAppliedSid = 0
             replayTargetSid = nil
             closeLiveStreams(
                 code: P1CloseCode.abnormalClosure.rawValue,
-                reason: "dsh-m/2 通道\(welcome.resume.mode == .reset ? "重置" : "新建")\(why)"
+                reason: L10n.f("dsh-m/2 通道%@%@", String(describing: welcome.resume.mode == .reset ? L10n.t("重置") : L10n.t("新建")), String(describing: why))
             )
         }
         state = .ready
@@ -1254,14 +1254,14 @@ final class P1Channel {
     @discardableResult
     private func applyDown(_ envelope: P1DownEnvelope) throws -> Bool {
         guard state == .ready else {
-            throw P1ProtocolError.violation("welcome 之前收到 down 帧")
+            throw P1ProtocolError.violation(L10n.t("welcome 之前收到 down 帧"))
         }
         if envelope.sid <= lastAppliedSid {
  // Replay overlap / duplicate: already rendered, keep idempotent.
             return false
         }
         guard envelope.sid == lastAppliedSid + 1 else {
-            throw P1ProtocolError.violation("down 序号缺口：期望 \(lastAppliedSid + 1)，收到 \(envelope.sid)")
+            throw P1ProtocolError.violation(L10n.f("down 序号缺口：期望 %@，收到 %@", String(describing: lastAppliedSid + 1), String(describing: envelope.sid)))
         }
         lastAppliedSid = envelope.sid
         guard let type = envelope.frameType, let streamId = envelope.streamId else { return true }
@@ -1394,8 +1394,14 @@ final class P1Channel {
     private func violate(_ error: Error) {
         let failure: P1Failure
         let closeCode: Int
-        if let protocolError = error as? P1ProtocolError, protocolError.isFrameTooLarge {
-            failure = .frameTooLarge(reason: protocolError.localizedDescription)
+        // Keep the protocol detail *without* its display envelope here: the
+        // `P1Failure.userMessage` bridge (and `NetworkErrorInterpreter`) adds
+        // the localized "protocol error" prefix exactly once.
+        if let protocolError = error as? P1ProtocolError, case .violation(let message) = protocolError {
+            failure = .protocolViolation(message)
+            closeCode = 1002
+        } else if let protocolError = error as? P1ProtocolError, case .frameTooLarge(let bytes, let limit) = protocolError {
+            failure = .frameTooLarge(reason: L10n.f("单帧 %lldB 超过上限 %lldB", bytes, limit))
             closeCode = P1CloseCode.frameTooLarge.rawValue
         } else {
             failure = .protocolViolation(error.localizedDescription)

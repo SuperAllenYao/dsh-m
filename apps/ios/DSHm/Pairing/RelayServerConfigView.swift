@@ -350,7 +350,9 @@ struct RelayServerPickerView: View {
 
     private func usersLabel(_ users: [MacProfile]) -> String {
         guard !users.isEmpty else { return L10n.t("没有 Mac 在用") }
-        return users.map(\.displayName).joined(separator: "、") + L10n.t(" 在用")
+        return users.map(\.displayName)
+            .joined(separator: L10n.t("、"))
+            + L10n.t(" 在用")
     }
 }
 

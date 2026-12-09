@@ -44,6 +44,9 @@ window.__ModuleLoader__.load({
 			label: { opacity: 0.66, flex: "0 0 auto" },
 			value: { textAlign: "right", wordBreak: "break-all", fontVariantNumeric: "tabular-nums" },
 			mono: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "11.5px" },
+			// English labels are longer than the zh originals: keep key actions on one
+			// line and ellipsize instead of wrapping/overflowing (presentation-level,
+			// DD-10).
 			button: {
 				font: "inherit",
 				fontSize: "12px",
@@ -53,6 +56,10 @@ window.__ModuleLoader__.load({
 				border: "1px solid color-mix(in srgb, currentColor 22%, transparent)",
 				background: "color-mix(in srgb, currentColor 6%, transparent)",
 				color: "inherit",
+				whiteSpace: "nowrap",
+				overflow: "hidden",
+				textOverflow: "ellipsis",
+				maxWidth: "100%",
 			},
 			buttonPrimary: {
 				font: "inherit",
@@ -64,6 +71,10 @@ window.__ModuleLoader__.load({
 				background: "color-mix(in srgb, currentColor 14%, transparent)",
 				color: "inherit",
 				fontWeight: 600,
+				whiteSpace: "nowrap",
+				overflow: "hidden",
+				textOverflow: "ellipsis",
+				maxWidth: "100%",
 			},
 			buttonDanger: {
 				font: "inherit",
@@ -74,6 +85,10 @@ window.__ModuleLoader__.load({
 				border: "1px solid color-mix(in srgb, #e5484d 55%, transparent)",
 				background: "transparent",
 				color: "color-mix(in srgb, #e5484d 86%, currentColor)",
+				whiteSpace: "nowrap",
+				overflow: "hidden",
+				textOverflow: "ellipsis",
+				maxWidth: "100%",
 			},
 			buttonDisabled: { opacity: 0.45, cursor: "default" },
 			badge: { display: "inline-block", fontSize: "11px", padding: "1px 7px", borderRadius: "999px", border: "1px solid color-mix(in srgb, currentColor 20%, transparent)" },
@@ -253,14 +268,457 @@ window.__ModuleLoader__.load({
 				fontSize: "12px",
 				boxShadow: "0 14px 34px rgba(0, 0, 0, 0.5)",
 			},
-			linkButton: { font: "inherit", fontSize: "12px", color: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", opacity: 0.7 },
+			linkButton: { font: "inherit", fontSize: "12px", color: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", opacity: 0.7, whiteSpace: "nowrap" },
 		};
+
+		// -------------------------------------------------------------------------
+		// Desktop panel localization (DD-10, AC-15/16/19)
+		//
+		// The DSH client locale service owns the active language. `apply()` binds
+		// this module's `dsh-m-link` namespace (zh + en are both mandatory for the
+		// host; any other desktop language falls back to `en`, DD-13). Every
+		// user-visible panel string goes through `T`; `{name}` placeholders are
+		// interpolated. `T` is rebound to the host translator in `apply()`; before
+		// that (unit tests, an old host without the locale service) it serves the
+		// zh dictionary, which is the previous behaviour.
+		// -------------------------------------------------------------------------
+		const LOCALE_NS = "dsh-m-link";
+
+		const MESSAGES = {
+			zh: {
+				"common.copy": "复制",
+				"common.copied": "已复制",
+				"common.cancel": "取消",
+				"common.unknownReason": "未知原因",
+				"common.unknown": "未知",
+				"common.disabled": "未启用",
+				"common.listSeparator": "；",
+				"time.justNow": "刚刚",
+				"time.minutesAgo": "{n} 分钟前",
+				"time.hoursAgo": "{n} 小时前",
+				"time.daysAgo": "{n} 天前",
+				"deploy.result.done": "✅ 部署完成",
+				"deploy.result.hostsOnline": "当前共 {count} 台 Mac 在线",
+				"deploy.result.addressUpdated": "✅ 对外地址已更新为 {address}",
+				"deploy.result.fresh": "✅ 已部署新服务 v{version}",
+				"deploy.result.join": "✅ 已接入现有服务",
+				"deploy.result.upgrade": "✅ 已升级现有服务到 v{version}",
+				"deploy.result.keep": "✅ 已接入现有服务 · 服务器版本更新，未改动",
+				"deploy.result.upgradeDone": "✅ 幂等升级完成",
+				"deploy.result.freshDone": "✅ 全新部署完成",
+				"deploy.result.freshSubtitle": "一台服务器只运行一份中转服务，其它 Mac 直接接入即可",
+				"deploy.address.headline": "你填的地址是 {input}，服务器对外地址是 {server}（首次部署时设置）",
+				"deploy.address.failedWithServer": "这次没能按服务器对外地址 {server} 接入。",
+				"deploy.address.failed": "这次没能按服务器对外地址接入。",
+				"deploy.address.unchanged": "已按现有地址接入，服务器上的服务没有改动。",
+				"deploy.address.toggle": "服务器地址确实变了？更新对外地址 ›",
+				"deploy.address.consequence": "会重新生成证书与密钥：所有手机需重新扫码服务器配置，其它 Mac 需更新配置后才能重连。",
+				"deploy.address.confirm": "确认更新对外地址",
+				"deploy.address.already": "对外地址已是 {to}，无需更新。",
+				"deploy.address.failedRestored": "⚠ 更新对外地址失败，已恢复原地址",
+				"deploy.address.originalUsable": "原地址 {from} 仍可用{verified}。",
+				"deploy.address.verifiedSuffix": "（已复核）",
+				"deploy.restore.incomplete": "⛔ 恢复未完成：服务器可能停在部分新、部分旧的状态",
+				"deploy.restore.errorCode": "错误码：{code}",
+				"deploy.restore.snapshotDir": "快照目录：{dir}",
+				"deploy.restore.hint": "请按快照人工恢复；本提示不会自动关闭。",
+				"deploy.errorFallback": "部署失败",
+				"deploy.error.readKey": "读取私钥文件失败：{message}",
+				"deploy.error.hostRequired": "请填写服务器地址（IP 或域名）",
+				"deploy.error.keyRequired": "请选择 SSH 私钥文件",
+				"deploy.error.passwordRequired": "请输入 SSH 密码",
+				"deploy.errorBanner": "部署错误：{message}",
+				"deploy.log.waiting": "等待部署日志…",
+				"notice.times": "（共 {count} 次）",
+				"notice.rejected.title": "已拒绝一台其它手机的配对尝试",
+				"notice.rejected.withName": "（{name}）",
+				"notice.migration.title": "已按「一台 Mac 只归一台手机」整理配对设备",
+				"notice.boundFallback": "已绑定的手机",
+				"notice.rejected.body": "这台 Mac 已绑定 {name}。如果是你想换手机，请先在下方点「撤销」。",
+				"notice.keptFallback": "最近使用的那台",
+				"notice.migration.body": "保留最近使用的「{name}」；另有 {count} 台已失效，下次连接会收到「设备已被撤销」。",
+				"notice.ack": "知道了",
+				"binding.unbound.title": "未绑定手机",
+				"binding.unbound.body": "配对后，这台 Mac 只归那台手机所有；其它手机配对会被拒绝。",
+				"binding.bound.prefix": "已绑定：",
+				"binding.online": "在线",
+				"binding.offline": "未连接",
+				"binding.bound.body": "这台 Mac 只归这台手机所有；其它手机配对会被拒绝。更换手机请先在下方点「撤销」。",
+				"relay.title": "远程中转（自建服务器）",
+				"relay.deployed": "已部署 · {origin}",
+				"relay.runtimeTunnel": " · 运行时隧道 {state}",
+				"relay.subtitle": "一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
+				"relay.sshMissing": "本机缺少 ssh / scp / ssh-keyscan，无法部署。macOS 自带 OpenSSH，请检查 PATH。",
+				"relay.assetsMissing": "插件内没有可用的 relay 二进制：请在仓库执行 bash packages/dsh-m-relay/scripts/build-release.sh 后重新部署插件。",
+				"relay.currentServer": "当前服务器：{origin} · pin {pin}…",
+				"relay.deployedAt": "（部署于 {time}）",
+				"relay.field.host": "服务器地址（IP 或域名）",
+				"relay.placeholder.host": "例如 relay.example.com",
+				"relay.field.auth": "认证方式",
+				"relay.auth.key": "SSH 私钥文件",
+				"relay.auth.password": "SSH 密码",
+				"relay.keySelected": "已选择：{name}",
+				"relay.chooseKey": "选择私钥文件",
+				"relay.placeholder.password": "SSH 密码（仅内存，不落盘）",
+				"relay.advanced": "高级选项（控制端口 / bridge 端口段 / 安装目录 / 强制重装）",
+				"relay.field.controlPort": "控制端口（留空自动选择，优先 443）",
+				"relay.placeholder.auto": "自动",
+				"relay.field.bridgeRange": "bridge 端口段",
+				"relay.placeholder.bridgeRange": "自动（30000-30009）",
+				"relay.field.installDir": "安装目录",
+				"relay.forceReinstall": "强制重装（会重启 relay；重复部署默认只升级）",
+				"relay.button.deploying": "部署中…",
+				"relay.button.redeploy": "重新部署 / 升级",
+				"relay.button.deploy": "开始部署",
+				"relay.otherDeployRunning": "（另一个部署正在进行）",
+				"relay.fingerprint.mismatch": "⚠️ 服务器主机指纹与上次记录不一致",
+				"relay.fingerprint.first": "首次连接：请核对服务器主机指纹",
+				"relay.fingerprint.hint": "请与该服务器管理终端上 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 的输出核对；不一致请立即取消（可能存在中间人）。",
+				"relay.fingerprint.confirm": "指纹一致，继续部署",
+				"relay.result.previousVersion": "原版本：v{version}",
+				"relay.result.controlOrigin": "控制地址：{origin}",
+				"relay.result.pin": "证书 pin：{pin}",
+				"relay.result.appConfig": "App 服务器配置：",
+				"relay.qr.generating": "二维码生成中…",
+				"relay.qr.unavailable": "（本机二维码渲染不可用，可复制字符串）",
+				"relay.qr.alt": "App 服务器配置二维码",
+				"relay.result.tunnelWritten": "本机 tunnel 配置已写入：{file}（secret 文件 0600：{secret}）",
+				"relay.deployHint": "部署只新增 dshm-relay 自己的文件/用户/unit，不修改、不重启服务器上的其它服务；云安全组需手工放行控制端口与 bridge 端口段（引擎不自动改云防火墙）。",
+				"tunnel.activated": "✅ 运行时隧道已激活",
+				"tunnel.activatedOrigin": "：{origin}",
+				"tunnel.activatedPort": "（bridge 端口 {port}）",
+				"tunnel.activatedUnchanged": "（配置未变化，未重连）",
+				"tunnel.activatedHint": " — 无需重载插件，可直接扫码配对。",
+				"tunnel.notActivated": "⚠️ 运行时隧道尚未激活",
+				"tunnel.notActivatedHint": "点击「激活连接」让新 relay 立即生效（免重载插件）。",
+				"tunnel.rolledBack": "已回退到旧隧道配置；本机 phone 链路未受影响。",
+				"tunnel.activating": "激活中…",
+				"tunnel.activate": "激活连接",
+				"tunnel.retry": "重试激活",
+				"tunnel.noActivation": "当前运行模式无运行时激活接口：重载插件或重启 DSH 后公网隧道生效；重载前 LAN 配对不受影响。",
+				"tunnel.manualSnippet": "查看 cordis.patch.yml 手动片段",
+				"tunnel.diff": "⚠️ 非破坏性对比发现差异：{diff}",
+				"tunnel.activateFailed": "运行时激活失败：{message}（可重试；仍失败请重启 DSH）",
+				"netlog.downloaded": "已下载 {file}",
+				"netlog.emptyTitle": "暂无审计记录",
+				"netlog.exportTitle": "导出插件审计日志（zip，仅本机生成）",
+				"netlog.generating": "正在生成…",
+				"netlog.export": "导出网络日志",
+				"netlog.failed": "导出失败：无法读取审计日志，请重试。",
+				"netlog.ready": "已生成并下载；可在「下载」文件夹中找到。",
+				"netlog.empty": "暂无审计记录，暂时没有可导出的内容。",
+				"netlog.description": "导出为 zip：插件审计日志 + 版本与系统信息；仅本机生成，不上传。",
+				"netlog.emptyShort": "暂无审计记录",
+				"cert.rotateLeafConfirm": "用同一 CA 重签叶证书？已配对设备无需重新扫码。",
+				"cert.rotateCaConfirm1": "轮换 CA 会归档旧证书并撤销全部已配对设备，所有手机都必须重新扫码配对。确认继续？",
+				"cert.rotateCaConfirm2": "再次确认：这会立即断开所有手机连接。",
+				"cert.rotateLeaf": "重签叶证书",
+				"cert.rotateLeafTitle": "同一 CA 重签叶证书，CA pin 不变",
+				"cert.rotateCa": "轮换 CA",
+				"cert.rotateCaTitle": "归档 CA 并撤销全部设备，需要所有手机重新配对",
+				"apns.test": "发送测试通知",
+				"apns.testTitle": "通过 APNs 或 stub 发送一条测试通知",
+				"apns.noToken": "APNs 已配置，但没有已注册的 push token：{reason}",
+				"apns.noTokenReason": "请先在手机上配对并注册通知",
+				"apns.sendFailed": "APNs 发送失败：{details}",
+				"apns.modeError": "APNs 当前为 {mode} 模式：{reason}",
+				"apns.notConfigured": "未配置",
+				"panel.title": "DSH-m 手机连接",
+				"panel.subtitle": "手机与这台 Mac 处于同一网络时，用 DSH-m App 扫描二维码即可连接。",
+				"panel.notReady": "插件尚未就绪：修复下方问题后重新打开本页。",
+				"panel.statusError": "无法读取插件状态：{message}",
+				"panel.incompatible": "当前 DSH 版本不兼容",
+				"panel.contractFailed": "契约自检失败",
+				"panel.contractHint": "插件依赖 DSH 的 /connect 契约（301 重定向 + cookie + /api/remote.mux）。升级 DSH 后请更新 dsh-m-link，或回退到兼容版本。",
+				"panel.online": "服务在线",
+				"panel.offline": "服务未就绪",
+				"panel.versionPort": "v{version} · TLS 端口 {port}",
+				"panel.securityNote": "安全提示：手机配对后等同于本机 owner 权限（可执行命令）。手机丢失时请立即撤销设备。配对令牌仅在本页显示，不写入日志与磁盘{debug}。",
+				"panel.securityNoteDebug": "（当前实例开启了 debug 通道，仅用于联调）",
+				"pair.code.title": "配对码",
+				"pair.code.locked": "错误次数过多，已作废",
+				"pair.code.enterHint": "手机 App → 输入配对码（无需扫码）",
+				"pair.code.generating": "正在生成配对码…",
+				"pair.code.refresh": "刷新配对码",
+				"pair.code.expiredRefreshing": "已过期，正在自动刷新…",
+				"pair.code.remaining": "剩余 {seconds} 秒",
+				"pair.code.attempts": "输错 {max} 次作废 · 剩余 {left} 次",
+				"pair.code.hint": "码 2 分钟有效，仅可用一次；点「刷新配对码」立即更换。手机与 Mac 同一 Wi-Fi 时可自动发现，或已配置远程服务器时经公网配对。",
+				"pair.qr.zoomHint": "点击放大二维码",
+				"pair.qr.zoomAria": "放大配对二维码",
+				"pair.qr.alt": "配对二维码",
+				"pair.qr.error": "二维码渲染不可用：{message}",
+				"pair.qr.generating": "正在生成二维码…",
+				"pair.qr.expiresIn": "二维码 {seconds} 秒后过期",
+				"pair.qr.clickToZoom": " · 点击放大",
+				"pair.qr.expired": "二维码已过期，点击刷新",
+				"pair.qr.refresh": "刷新二维码",
+				"pair.copy": "复制配对信息",
+				"pair.qr.note": "二维码只在这里显示；配对一个手机后请刷新。",
+				"pair.qr.zoomAriaOverlay": "放大的配对二维码",
+				"pair.qr.altZoom": "配对二维码（放大）",
+				"pair.qr.overlayHint": "手机 App 扫描此二维码 · 按 ESC 或点击空白处关闭",
+				"conn.title": "连接信息",
+				"conn.listenAddress": "监听地址",
+				"conn.caFingerprint": "CA 指纹 (SPKI pin)",
+				"conn.leafSha": "叶证书 SHA-256",
+				"conn.leafExpiry": "叶证书到期",
+				"conn.phoneOrigin": "手机可见 origin",
+				"conn.localOrigin": "本机 origin（不发给手机）",
+				"conn.relay": "远程服务器",
+				"conn.relayUnconfigured": "未配置（LAN 直连；可选：在插件 tunnel.enabled 开启后经自建中继）",
+				"conn.relayConnected": "已连接 · {origin}",
+				"conn.relayConnecting": "连接中…",
+				"conn.relayFailed": "连接失败：{message}",
+				"conn.bonjour": "局域网发现 (Bonjour)",
+				"conn.bonjourDisabled": "已关闭（bonjour.enabled=false）",
+				"conn.bonjourBroadcast": "已广播 _dshm._tcp",
+				"conn.bonjourInactive": "未启用（仅在 bindHost=0.0.0.0 时广播）",
+				"conn.apns": "APNs 推送",
+				"conn.apnsConfigured": "已配置 ({environment})",
+				"conn.apnsStub": "stub（未配置，仅记录）",
+				"conn.apnsError": "错误：{message}",
+				"devices.title": "已配对设备 ({count})",
+				"devices.hint": "撤销后该设备立即断开并拉黑",
+				"devices.empty": "还没有已配对设备。",
+				"devices.lastActive": "最近活跃 {time}",
+				"devices.pushReady": "在线 · 可推送",
+				"devices.paired": "已配对",
+				"devices.confirmRevoke": "确认撤销",
+				"devices.revoke": "撤销",
+				"localData.title": "本地数据",
+				"localData.showAudit": "查看审计",
+				"localData.hideAudit": "收起审计",
+				"localData.deviceRegistry": "设备注册表",
+				"localData.certDir": "证书目录",
+			},
+			en: {
+				"common.copy": "Copy",
+				"common.copied": "Copied",
+				"common.cancel": "Cancel",
+				"common.unknownReason": "unknown reason",
+				"common.unknown": "unknown",
+				"common.disabled": "Off",
+				"common.listSeparator": "; ",
+				"time.justNow": "just now",
+				"time.minutesAgo": "{n} minutes ago",
+				"time.hoursAgo": "{n} hours ago",
+				"time.daysAgo": "{n} days ago",
+				"deploy.result.done": "✅ Deployment complete",
+				"deploy.result.hostsOnline": "{count} Mac online",
+				"deploy.result.addressUpdated": "✅ Public address updated to {address}",
+				"deploy.result.fresh": "✅ New relay deployed: v{version}",
+				"deploy.result.join": "✅ Joined the existing relay",
+				"deploy.result.upgrade": "✅ Existing relay upgraded to v{version}",
+				"deploy.result.keep": "✅ Joined the existing relay · server is newer, left untouched",
+				"deploy.result.upgradeDone": "✅ Idempotent upgrade complete",
+				"deploy.result.freshDone": "✅ Fresh deployment complete",
+				"deploy.result.freshSubtitle": "One server runs a single relay; other Macs simply join it",
+				"deploy.address.headline": "You entered {input}; the server's public address is {server} (set on the first deployment)",
+				"deploy.address.failedWithServer": "Could not join via the server's public address {server} this time.",
+				"deploy.address.failed": "Could not join via the server's public address this time.",
+				"deploy.address.unchanged": "Joined via the current address; nothing on the server changed.",
+				"deploy.address.toggle": "Did the server address really change? Update the public address ›",
+				"deploy.address.consequence": "Certificates and keys are regenerated: every phone must rescan the server config, and other Macs must update their config before reconnecting.",
+				"deploy.address.confirm": "Confirm public address update",
+				"deploy.address.already": "The public address is already {to}; nothing to update.",
+				"deploy.address.failedRestored": "⚠ Public address update failed; the original address was restored",
+				"deploy.address.originalUsable": "The original address {from} is still reachable{verified}.",
+				"deploy.address.verifiedSuffix": " (re-verified)",
+				"deploy.restore.incomplete": "⛔ Restore incomplete: the server may be partially migrated",
+				"deploy.restore.errorCode": "Error code: {code}",
+				"deploy.restore.snapshotDir": "Snapshot directory: {dir}",
+				"deploy.restore.hint": "Restore manually from the snapshot; this notice will not dismiss itself.",
+				"deploy.errorFallback": "Deployment failed",
+				"deploy.error.readKey": "Failed to read the private key file: {message}",
+				"deploy.error.hostRequired": "Enter the server address (IP or domain)",
+				"deploy.error.keyRequired": "Choose an SSH private key file",
+				"deploy.error.passwordRequired": "Enter the SSH password",
+				"deploy.errorBanner": "Deployment error: {message}",
+				"deploy.log.waiting": "Waiting for deployment log…",
+				"notice.times": " ({count} times)",
+				"notice.rejected.title": "Rejected a pairing attempt from another phone",
+				"notice.rejected.withName": " ({name})",
+				"notice.migration.title": "Pairing devices cleaned up: one Mac belongs to one phone",
+				"notice.boundFallback": "the paired phone",
+				"notice.rejected.body": "This Mac is paired with {name}. To switch phones, tap Revoke below first.",
+				"notice.keptFallback": "the most recently used phone",
+				"notice.migration.body": "Kept the most recently used \"{name}\"; {count} other devices were invalidated and will see \"Device revoked\" on their next connection.",
+				"notice.ack": "Got it",
+				"binding.unbound.title": "No phone paired",
+				"binding.unbound.body": "Once paired, this Mac belongs to that phone only; other phones' pairing attempts are rejected.",
+				"binding.bound.prefix": "Paired: ",
+				"binding.online": "Online",
+				"binding.offline": "Offline",
+				"binding.bound.body": "This Mac belongs to this phone only; other pairing attempts are rejected. To switch phones, tap Revoke below first.",
+				"relay.title": "Remote relay (self-hosted server)",
+				"relay.deployed": "Deployed · {origin}",
+				"relay.runtimeTunnel": " · runtime tunnel {state}",
+				"relay.subtitle": "One server runs a single relay. If it is already deployed, this Mac joins it instead of deploying again.",
+				"relay.sshMissing": "ssh / scp / ssh-keyscan are missing on this Mac, so deployment cannot run. macOS ships OpenSSH; check PATH.",
+				"relay.assetsMissing": "No usable relay binary in the plugin: run bash packages/dsh-m-relay/scripts/build-release.sh in the repo, then redeploy the plugin.",
+				"relay.currentServer": "Current server: {origin} · pin {pin}…",
+				"relay.deployedAt": " (deployed {time})",
+				"relay.field.host": "Server address (IP or domain)",
+				"relay.placeholder.host": "e.g. relay.example.com",
+				"relay.field.auth": "Authentication",
+				"relay.auth.key": "SSH private key file",
+				"relay.auth.password": "SSH password",
+				"relay.keySelected": "Selected: {name}",
+				"relay.chooseKey": "Choose private key file",
+				"relay.placeholder.password": "SSH password (memory only, never stored)",
+				"relay.advanced": "Advanced (control port / bridge port range / install dir / force reinstall)",
+				"relay.field.controlPort": "Control port (blank = auto, prefers 443)",
+				"relay.placeholder.auto": "Auto",
+				"relay.field.bridgeRange": "Bridge port range",
+				"relay.placeholder.bridgeRange": "Auto (30000-30009)",
+				"relay.field.installDir": "Install directory",
+				"relay.forceReinstall": "Force reinstall (restarts the relay; repeated deploys only upgrade by default)",
+				"relay.button.deploying": "Deploying…",
+				"relay.button.redeploy": "Redeploy / Upgrade",
+				"relay.button.deploy": "Start deployment",
+				"relay.otherDeployRunning": "(another deployment is running)",
+				"relay.fingerprint.mismatch": "⚠️ The server host fingerprint differs from the last record",
+				"relay.fingerprint.first": "First connection: verify the server host fingerprint",
+				"relay.fingerprint.hint": "Compare with the output of ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on the server; cancel immediately on a mismatch (possible man-in-the-middle).",
+				"relay.fingerprint.confirm": "Fingerprint matches, continue",
+				"relay.result.previousVersion": "Previous version: v{version}",
+				"relay.result.controlOrigin": "Control origin: {origin}",
+				"relay.result.pin": "Certificate pin: {pin}",
+				"relay.result.appConfig": "App server config:",
+				"relay.qr.generating": "Generating QR code…",
+				"relay.qr.unavailable": "(QR rendering unavailable on this Mac; copy the string instead)",
+				"relay.qr.alt": "App server config QR code",
+				"relay.result.tunnelWritten": "Tunnel config written to {file} (secret file 0600: {secret})",
+				"relay.deployHint": "Deployment only adds dshm-relay's own files/user/unit and never modifies or restarts other services on the server. Open the control port and bridge port range in the cloud security group manually (the engine does not change cloud firewalls).",
+				"tunnel.activated": "✅ Runtime tunnel activated",
+				"tunnel.activatedOrigin": ": {origin}",
+				"tunnel.activatedPort": " (bridge port {port})",
+				"tunnel.activatedUnchanged": " (config unchanged, no reconnect)",
+				"tunnel.activatedHint": " — no plugin reload needed; pair by scanning right away.",
+				"tunnel.notActivated": "⚠️ Runtime tunnel is not active yet",
+				"tunnel.notActivatedHint": "Click \"Activate connection\" to apply the new relay immediately (no plugin reload).",
+				"tunnel.rolledBack": "Rolled back to the previous tunnel config; the local phone path is unaffected.",
+				"tunnel.activating": "Activating…",
+				"tunnel.activate": "Activate connection",
+				"tunnel.retry": "Retry activation",
+				"tunnel.noActivation": "This runtime mode has no activation API: reload the plugin or restart DSH for the public tunnel to take effect; LAN pairing is unaffected until then.",
+				"tunnel.manualSnippet": "View the manual cordis.patch.yml snippet",
+				"tunnel.diff": "⚠️ Non-destructive comparison found differences: {diff}",
+				"tunnel.activateFailed": "Runtime activation failed: {message} (retry; if it keeps failing, restart DSH)",
+				"netlog.downloaded": "Downloaded {file}",
+				"netlog.emptyTitle": "No audit records",
+				"netlog.exportTitle": "Export plugin audit log (zip, generated locally)",
+				"netlog.generating": "Generating…",
+				"netlog.export": "Export network log",
+				"netlog.failed": "Export failed: could not read the audit log. Try again.",
+				"netlog.ready": "Generated and downloaded; check your Downloads folder.",
+				"netlog.empty": "No audit records yet; nothing to export.",
+				"netlog.description": "Export as zip: plugin audit log plus version and system information; generated locally and never uploaded.",
+				"netlog.emptyShort": "No audit records",
+				"cert.rotateLeafConfirm": "Re-sign the leaf certificate with the same CA? Paired devices do not need to rescan.",
+				"cert.rotateCaConfirm1": "Rotating the CA archives the old certificate and revokes every paired device; all phones must pair again. Continue?",
+				"cert.rotateCaConfirm2": "Confirm again: this immediately disconnects every phone.",
+				"cert.rotateLeaf": "Re-sign leaf cert",
+				"cert.rotateLeafTitle": "Re-sign the leaf certificate with the same CA; the CA pin stays the same",
+				"cert.rotateCa": "Rotate CA",
+				"cert.rotateCaTitle": "Archive the CA and revoke all devices; every phone must pair again",
+				"apns.test": "Send test notification",
+				"apns.testTitle": "Send one test notification via APNs or the stub",
+				"apns.noToken": "APNs is configured, but no push token is registered: {reason}",
+				"apns.noTokenReason": "pair a phone and enable notifications first",
+				"apns.sendFailed": "APNs delivery failed: {details}",
+				"apns.modeError": "APNs is in {mode} mode: {reason}",
+				"apns.notConfigured": "not configured",
+				"panel.title": "DSH-m Phone Link",
+				"panel.subtitle": "When your phone and this Mac are on the same network, scan the QR code with the DSH-m app to connect.",
+				"panel.notReady": "The plugin is not ready: fix the issue below, then reopen this page.",
+				"panel.statusError": "Could not read plugin status: {message}",
+				"panel.incompatible": "This DSH version is not compatible",
+				"panel.contractFailed": "contract self-check failed",
+				"panel.contractHint": "The plugin depends on DSH's /connect contract (301 redirect + cookie + /api/remote.mux). After upgrading DSH, update dsh-m-link or roll back to a compatible version.",
+				"panel.online": "Service online",
+				"panel.offline": "Service not ready",
+				"panel.versionPort": "v{version} · TLS port {port}",
+				"panel.securityNote": "Security: a paired phone has local owner privileges (can run commands). Revoke the device immediately if the phone is lost. The pairing token is shown only on this page and is never written to logs or disk{debug}.",
+				"panel.securityNoteDebug": " (this instance enables the debug channel for integration testing only)",
+				"pair.code.title": "Pairing code",
+				"pair.code.locked": "Too many wrong attempts; invalidated",
+				"pair.code.enterHint": "DSH-m app → enter the pairing code (no scan needed)",
+				"pair.code.generating": "Generating pairing code…",
+				"pair.code.refresh": "Refresh pairing code",
+				"pair.code.expiredRefreshing": "Expired; refreshing automatically…",
+				"pair.code.remaining": "{seconds}s left",
+				"pair.code.attempts": "Invalidated after {max} wrong attempts · {left} left",
+				"pair.code.hint": "The code is valid for 2 minutes and can be used once; click \"Refresh pairing code\" to replace it. On the same Wi-Fi as the Mac, discovery is automatic; with a remote relay configured, pairing works over the internet.",
+				"pair.qr.zoomHint": "Click to enlarge the QR code",
+				"pair.qr.zoomAria": "Enlarge pairing QR code",
+				"pair.qr.alt": "Pairing QR code",
+				"pair.qr.error": "QR rendering unavailable: {message}",
+				"pair.qr.generating": "Generating QR code…",
+				"pair.qr.expiresIn": "QR code expires in {seconds}s",
+				"pair.qr.clickToZoom": " · click to enlarge",
+				"pair.qr.expired": "QR code expired; click refresh",
+				"pair.qr.refresh": "Refresh QR code",
+				"pair.copy": "Copy pairing info",
+				"pair.qr.note": "The QR code is shown only here; refresh it after pairing one phone.",
+				"pair.qr.zoomAriaOverlay": "Enlarged pairing QR code",
+				"pair.qr.altZoom": "Pairing QR code (enlarged)",
+				"pair.qr.overlayHint": "Scan this QR code with the DSH-m app · press ESC or click outside to close",
+				"conn.title": "Connection",
+				"conn.listenAddress": "Listen address",
+				"conn.caFingerprint": "CA fingerprint (SPKI pin)",
+				"conn.leafSha": "Leaf cert SHA-256",
+				"conn.leafExpiry": "Leaf cert expiry",
+				"conn.phoneOrigin": "Phone-visible origin",
+				"conn.localOrigin": "Local origin (not sent to phones)",
+				"conn.relay": "Remote relay",
+				"conn.relayUnconfigured": "Not configured (direct LAN; optional: enable tunnel.enabled in the plugin to use a self-hosted relay)",
+				"conn.relayConnected": "Connected · {origin}",
+				"conn.relayConnecting": "Connecting…",
+				"conn.relayFailed": "Connection failed: {message}",
+				"conn.bonjour": "LAN discovery (Bonjour)",
+				"conn.bonjourDisabled": "Off (bonjour.enabled=false)",
+				"conn.bonjourBroadcast": "Broadcasting _dshm._tcp",
+				"conn.bonjourInactive": "Inactive (broadcasts only when bindHost=0.0.0.0)",
+				"conn.apns": "APNs push",
+				"conn.apnsConfigured": "Configured ({environment})",
+				"conn.apnsStub": "Stub (not configured, logs only)",
+				"conn.apnsError": "Error: {message}",
+				"devices.title": "Paired devices ({count})",
+				"devices.hint": "Revoking disconnects and blocks the device immediately",
+				"devices.empty": "No paired devices yet.",
+				"devices.lastActive": "Last active {time}",
+				"devices.pushReady": "Online · push ready",
+				"devices.paired": "Paired",
+				"devices.confirmRevoke": "Confirm revoke",
+				"devices.revoke": "Revoke",
+				"localData.title": "Local data",
+				"localData.showAudit": "View audit",
+				"localData.hideAudit": "Hide audit",
+				"localData.deviceRegistry": "Device registry",
+				"localData.certDir": "Certificate directory",
+			},
+		};
+
+		function formatMessage(template, params) {
+			if (params === undefined) return template;
+			return String(template).replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+		}
+
+		// Rebound in `apply()`; the zh fallback keeps unit tests and an old host
+		// (no locale service) byte-identical to the previous panel.
+		let T = (key, params) => formatMessage(MESSAGES.zh[key] ?? key, params);
+		// `x-dshm-lang` value (C-3): the panel only ever sends zh|en; any other
+		// desktop language is reported as `en` (its fallback chain, DD-13).
+		let currentLanguage = () => "zh";
+		let subscribeLocale = () => () => {};
 
 		async function admin(action, payload) {
 			const response = await fetch(ADMIN_PATH, {
 				method: "POST",
 				credentials: "same-origin",
-				headers: { "content-type": "application/json" },
+				headers: { "content-type": "application/json", "x-dshm-lang": currentLanguage() },
 				body: JSON.stringify({ action, ...(payload === undefined ? {} : payload) }),
 			});
 			if (!response.ok) {
@@ -282,7 +740,7 @@ window.__ModuleLoader__.load({
 			const response = await fetch(DEPLOY_PATH, {
 				method: "POST",
 				credentials: "same-origin",
-				headers: { "content-type": "application/json" },
+				headers: { "content-type": "application/json", "x-dshm-lang": currentLanguage() },
 				body: JSON.stringify({ action, ...(payload === undefined ? {} : payload) }),
 			});
 			let parsed;
@@ -301,10 +759,10 @@ window.__ModuleLoader__.load({
 		function relativeTime(timestamp) {
 			if (typeof timestamp !== "number" || Number.isFinite(timestamp) === false) return "—";
 			const delta = Date.now() - timestamp;
-			if (delta < 60_000) return "刚刚";
-			if (delta < 3_600_000) return Math.floor(delta / 60_000) + " 分钟前";
-			if (delta < 86_400_000) return Math.floor(delta / 3_600_000) + " 小时前";
-			return Math.floor(delta / 86_400_000) + " 天前";
+			if (delta < 60_000) return T("time.justNow");
+			if (delta < 3_600_000) return T("time.minutesAgo", { n: Math.floor(delta / 60_000) });
+			if (delta < 86_400_000) return T("time.hoursAgo", { n: Math.floor(delta / 3_600_000) });
+			return T("time.daysAgo", { n: Math.floor(delta / 86_400_000) });
 		}
 
 		function formatFingerprint(value) {
@@ -372,8 +830,8 @@ window.__ModuleLoader__.load({
 			};
 			return h(
 				"button",
-				{ type: "button", onClick: copy, style: { ...styles.linkButton, textAlign: "right", wordBreak: "break-all" }, title: "复制" },
-				copied ? "已复制" : value,
+				{ type: "button", onClick: copy, style: { ...styles.linkButton, textAlign: "right", wordBreak: "break-all" }, title: T("common.copy") },
+				copied ? T("common.copied") : value,
 			);
 		}
 
@@ -384,20 +842,20 @@ window.__ModuleLoader__.load({
  // `addressUpdate` (a successful update rewrites the headline). A result with no
  // `kind` (older engine / abnormal path) falls back to the legacy wording.
 		function deployResultHeadline(result) {
-			if (result === undefined || result === null || typeof result !== "object") return "✅ 部署完成";
+			if (result === undefined || result === null || typeof result !== "object") return T("deploy.result.done");
 			// "当前共 N 台 Mac 在线" comes from `result.hosts` (post-finalize healthz.hosts);
 			// when the probe failed it is undefined and the suffix is omitted.
-			const hostsSuffix = typeof result.hosts === "number" ? "当前共 " + String(result.hosts) + " 台 Mac 在线" : "";
+			const hostsSuffix = typeof result.hosts === "number" ? T("deploy.result.hostsOnline", { count: String(result.hosts) }) : "";
 			const withHosts = (head, joiner) => head + (hostsSuffix === "" ? "" : joiner + hostsSuffix);
-			if (result.addressUpdate?.ok === true && result.addressUpdate.applied === true) return withHosts("✅ 对外地址已更新为 " + String(result.addressUpdate.to ?? result.publicHost ?? ""), " · ");
+			if (result.addressUpdate?.ok === true && result.addressUpdate.applied === true) return withHosts(T("deploy.result.addressUpdated", { address: String(result.addressUpdate.to ?? result.publicHost ?? "") }), " · ");
 			const kind = result.kind;
-			if (kind === "fresh") return withHosts("✅ 已部署新服务 v" + String(result.localVersion ?? ""), " · ");
-			if (kind === "join") return withHosts("✅ 已接入现有服务", " · ");
-			if (kind === "upgrade") return withHosts("✅ 已升级现有服务到 v" + String(result.localVersion ?? ""), " · ");
+			if (kind === "fresh") return withHosts(T("deploy.result.fresh", { version: String(result.localVersion ?? "") }), " · ");
+			if (kind === "join") return withHosts(T("deploy.result.join"), " · ");
+			if (kind === "upgrade") return withHosts(T("deploy.result.upgrade", { version: String(result.localVersion ?? "") }), " · ");
 			// keep = prototype #deploy-newer row (same wording as the engine's finalize
 			// log line); the version detail stays in the step rows / log, not the result box.
-			if (kind === "keep") return withHosts("✅ 已接入现有服务 · 服务器版本更新，未改动", " · ");
-			return result.mode === "upgrade" ? "✅ 幂等升级完成" : "✅ 全新部署完成";
+			if (kind === "keep") return withHosts(T("deploy.result.keep"), " · ");
+			return result.mode === "upgrade" ? T("deploy.result.upgradeDone") : T("deploy.result.freshDone");
 		}
 
  // AC-30 headline for the address note (prototype #deploy-addr wording). Reads
@@ -406,7 +864,7 @@ window.__ModuleLoader__.load({
 	function addressNoteHeadline(note) {
 		const input = typeof note?.input === "string" ? note.input.trim() : "";
 		const server = typeof note?.server === "string" ? note.server.trim() : "";
-		if (input.length > 0 && server.length > 0) return "你填的地址是 " + input + "，服务器对外地址是 " + server + "（首次部署时设置）";
+		if (input.length > 0 && server.length > 0) return T("deploy.address.headline", { input, server });
 		return String(note?.text ?? "");
 	}
 
@@ -416,13 +874,13 @@ window.__ModuleLoader__.load({
 	function addressNoteFailedLine(note) {
 		const server = typeof note?.server === "string" ? note.server.trim() : "";
 		return server.length > 0
-			? "这次没能按服务器对外地址 " + server + " 接入。"
-			: "这次没能按服务器对外地址接入。";
+			? T("deploy.address.failedWithServer", { server })
+			: T("deploy.address.failed");
 	}
 
  // AC-34 subtitle (DEC-22, #deploy-fresh copy). Only `fresh` carries one.
 		function deployResultSubtitle(result) {
-			if (result?.kind === "fresh") return "一台服务器只运行一份中转服务，其它 Mac 直接接入即可";
+			if (result?.kind === "fresh") return T("deploy.result.freshSubtitle");
 			return undefined;
 		}
 
@@ -432,18 +890,18 @@ window.__ModuleLoader__.load({
 		function noticeTitle(notice) {
 			if (notice?.kind === "rejected") {
 				const who = typeof notice.name === "string" && notice.name.length > 0 ? notice.name : typeof notice.platform === "string" && notice.platform.length > 0 ? notice.platform : "";
-				const times = typeof notice.count === "number" && notice.count > 1 ? "（共 " + String(notice.count) + " 次）" : "";
-				return "⚠ " + (typeof notice.at === "number" ? formatClock(notice.at) + " " : "") + "已拒绝一台其它手机的配对尝试" + (who ? "（" + who + "）" : "") + times;
+				const times = typeof notice.count === "number" && notice.count > 1 ? T("notice.times", { count: String(notice.count) }) : "";
+				return "⚠ " + (typeof notice.at === "number" ? formatClock(notice.at) + " " : "") + T("notice.rejected.title") + (who ? T("notice.rejected.withName", { name: who }) : "") + times;
 			}
-			if (notice?.kind === "migration") return "已按「一台 Mac 只归一台手机」整理配对设备";
+			if (notice?.kind === "migration") return T("notice.migration.title");
 			return undefined;
 		}
 
  // AC-26 body: the rejected card explains the Mac is bound and points at
  // "撤销" (not "移除") — reads `status.pairing.bound.name`.
 		function noticeRejectedBody(notice, bound) {
-			const boundName = typeof bound?.name === "string" && bound.name.length > 0 ? bound.name : "已绑定的手机";
-			return "这台 Mac 已绑定 " + boundName + "。如果是你想换手机，请先在下方点「撤销」。";
+			const boundName = typeof bound?.name === "string" && bound.name.length > 0 ? bound.name : T("notice.boundFallback");
+			return T("notice.rejected.body", { name: boundName });
 		}
 
  // AC-27 body: kept / revoked counts. The kept device's display name comes
@@ -453,9 +911,9 @@ window.__ModuleLoader__.load({
 		function noticeMigrationBody(notice, devices) {
 			const list = Array.isArray(devices) ? devices : [];
 			const kept = list.find((device) => device?.deviceId === notice?.keptDeviceId);
-			const keptName = typeof kept?.name === "string" && kept.name.length > 0 ? kept.name : "最近使用的那台";
+			const keptName = typeof kept?.name === "string" && kept.name.length > 0 ? kept.name : T("notice.keptFallback");
 			const revokedCount = Array.isArray(notice?.revokedDeviceIds) ? notice.revokedDeviceIds.length : 0;
-			return "保留最近使用的「" + keptName + "」；另有 " + String(revokedCount) + " 台已失效，下次连接会收到「设备已被撤销」。";
+			return T("notice.migration.body", { name: keptName, count: String(revokedCount) });
 		}
 
  // "HH:MM" for notice timestamps (the prototype shows "14:32").
@@ -476,7 +934,7 @@ window.__ModuleLoader__.load({
 					"div",
 					{ style: { ...styles.card, ...styles.bindingCard }, "data-dshm-binding": "unbound" },
 					h("span", { style: styles.bindingDot("#8b949e") }),
-					h("div", null, h("div", { style: styles.bindingTitle }, "未绑定手机"), h("div", { style: styles.sub }, "配对后，这台 Mac 只归那台手机所有；其它手机配对会被拒绝。")),
+					h("div", null, h("div", { style: styles.bindingTitle }, T("binding.unbound.title")), h("div", { style: styles.sub }, T("binding.unbound.body"))),
 				);
 			}
 			return h(
@@ -489,11 +947,11 @@ window.__ModuleLoader__.load({
 					h(
 						"div",
 						{ style: styles.bindingTitle },
-						"已绑定：",
+						T("binding.bound.prefix"),
 						h("b", null, String(bound.name ?? "")),
-						h("span", { style: styles.bindingBadge, "data-dshm-binding-connected": bound.connected === true ? "1" : "0" }, bound.connected === true ? "在线" : "未连接"),
+						h("span", { style: styles.bindingBadge, "data-dshm-binding-connected": bound.connected === true ? "1" : "0" }, bound.connected === true ? T("binding.online") : T("binding.offline")),
 					),
-					h("div", { style: styles.sub }, "这台 Mac 只归这台手机所有；其它手机配对会被拒绝。更换手机请先在下方点「撤销」。"),
+					h("div", { style: styles.sub }, T("binding.bound.body")),
 				),
 			);
 		}
@@ -517,7 +975,7 @@ window.__ModuleLoader__.load({
 						{ key: kind, style: { ...styles.noticeCard, ...(kind === "rejected" ? styles.noticeWarn : styles.noticeInfo) }, "data-dshm-notice": kind },
 						h("div", { style: styles.noticeTitle }, noticeTitle(notice)),
 						h("div", { style: styles.sub }, kind === "rejected" ? noticeRejectedBody(notice, bound) : noticeMigrationBody(notice, devices)),
-						h("div", { style: styles.noticeActions }, h(Button, { onClick: () => onAck(kind), disabled: busy, "data-dshm-notice-ack": kind }, "知道了")),
+						h("div", { style: styles.noticeActions }, h(Button, { onClick: () => onAck(kind), disabled: busy, "data-dshm-notice-ack": kind }, T("notice.ack"))),
 					);
 				}),
 			);
@@ -553,7 +1011,7 @@ window.__ModuleLoader__.load({
 				"div",
 				{ ref: boxRef, style: styles.deployLog, "data-dshm-deploy-log": "" },
 				lines.length === 0
-					? h("div", { style: styles.sub }, "等待部署日志…")
+					? h("div", { style: styles.sub }, T("deploy.log.waiting"))
 					: lines.map((line) => h("div", { key: String(line.seq), style: line.level === "error" ? styles.logError : line.level === "warn" ? styles.logWarn : styles.logLine }, line.text)),
 			);
 		}
@@ -574,20 +1032,20 @@ window.__ModuleLoader__.load({
 			// Built from `addressNote.input` / `addressNote.server`; the engine's `text` is
 			// only the fallback when either field is missing.
 			h("div", { style: styles.noticeTitle }, "ℹ " + addressNoteHeadline(note)),
-			h("div", { style: styles.sub }, failed === true ? addressNoteFailedLine(note) : "已按现有地址接入，服务器上的服务没有改动。"),
+			h("div", { style: styles.sub }, failed === true ? addressNoteFailedLine(note) : T("deploy.address.unchanged")),
 			h(
 				"details",
 				{ style: { marginTop: "4px" }, open, onToggle: (event) => setOpen(event.target.open === true) },
-				h("summary", { style: styles.addrSummary, "data-dshm-address-toggle": open ? "open" : "closed" }, "服务器地址确实变了？更新对外地址 ›"),
+				h("summary", { style: styles.addrSummary, "data-dshm-address-toggle": open ? "open" : "closed" }, T("deploy.address.toggle")),
 				h(
 					"div",
 					{ style: styles.addrBody },
-					h("div", { style: styles.sub }, "会重新生成证书与密钥：所有手机需重新扫码服务器配置，其它 Mac 需更新配置后才能重连。"),
+					h("div", { style: styles.sub }, T("deploy.address.consequence")),
 					h(
 						"div",
 						{ style: { display: "flex", gap: "8px", justifyContent: "flex-end" } },
-						h(Button, { onClick: () => setOpen(false) }, "取消"),
-						h(Button, { variant: "danger", onClick: onConfirmUpdate, disabled, "data-dshm-address-confirm": "" }, "确认更新对外地址"),
+						h(Button, { onClick: () => setOpen(false) }, T("common.cancel")),
+						h(Button, { variant: "danger", onClick: onConfirmUpdate, disabled, "data-dshm-address-confirm": "" }, T("deploy.address.confirm")),
 					),
 				),
 			),
@@ -604,26 +1062,26 @@ window.__ModuleLoader__.load({
 		const { update } = props;
 		if (update === undefined || update === null || typeof update !== "object") return null;
 		if (update.ok === true && update.applied !== true) {
-			return h("div", { style: styles.hintList, "data-dshm-address-update": "unchanged" }, "对外地址已是 " + String(update.to ?? "") + "，无需更新。");
+			return h("div", { style: styles.hintList, "data-dshm-address-update": "unchanged" }, T("deploy.address.already", { to: String(update.to ?? "") }));
 		}
 		if (update.ok === true) return null;
 		if (update.restored === true) {
 			return h(
 				"div",
 				{ style: { ...styles.noticeCard, ...styles.noticeWarn, marginTop: "8px" }, "data-dshm-address-update": "restored" },
-				h("div", { style: styles.noticeTitle }, "⚠ 更新对外地址失败，已恢复原地址"),
-				h("div", { style: styles.sub }, String(update.reason ?? "未知原因")),
-				h("div", { style: styles.sub }, "原地址 " + String(update.from ?? "") + " 仍可用" + (update.originalAddressVerified === true ? "（已复核）" : "") + "。"),
+				h("div", { style: styles.noticeTitle }, T("deploy.address.failedRestored")),
+				h("div", { style: styles.sub }, String(update.reason ?? T("common.unknownReason"))),
+				h("div", { style: styles.sub }, T("deploy.address.originalUsable", { from: String(update.from ?? ""), verified: update.originalAddressVerified === true ? T("deploy.address.verifiedSuffix") : "" })),
 			);
 		}
 		return h(
 			"div",
 			{ style: styles.restoreFailedBox, role: "alert", "data-dshm-address-update": "restore-failed" },
-			h("div", { style: { fontWeight: 600 } }, "⛔ 恢复未完成：服务器可能停在部分新、部分旧的状态"),
+			h("div", { style: { fontWeight: 600 } }, T("deploy.restore.incomplete")),
 			h("div", null, String(update.text ?? "")),
-			h("div", { style: styles.mono }, "错误码：" + String(update.reason ?? "")),
-			h("div", { style: styles.mono }, "快照目录：" + String(update.snapshotDir ?? "")),
-			h("div", { style: styles.sub }, "请按快照人工恢复；本提示不会自动关闭。"),
+			h("div", { style: styles.mono }, T("deploy.restore.errorCode", { code: String(update.reason ?? "") })),
+			h("div", { style: styles.mono }, T("deploy.restore.snapshotDir", { dir: String(update.snapshotDir ?? "") })),
+			h("div", { style: styles.sub }, T("deploy.restore.hint")),
 		);
 		}
 
@@ -686,7 +1144,7 @@ window.__ModuleLoader__.load({
  // Stop polling once the deploy finished; a new deploy sets a new deployId.
 							if (timer !== undefined) clearInterval(timer);
 						}
-						if (data.error !== undefined) setError(String(data.error.message ?? data.error.code ?? "部署失败") + (data.error.hint ? " — " + data.error.hint : ""));
+						if (data.error !== undefined) setError(String(data.error.message ?? data.error.code ?? T("deploy.errorFallback")) + (data.error.hint ? " — " + data.error.hint : ""));
 					} catch (caught) {
 						if (!cancelled) {
 							setBusy(false);
@@ -720,7 +1178,7 @@ window.__ModuleLoader__.load({
 					setKeyName(file.name);
 					setError(undefined);
 				} catch (caught) {
-					setError("读取私钥文件失败：" + String(caught?.message ?? caught));
+					setError(T("deploy.error.readKey", { message: String(caught?.message ?? caught) }));
 				}
 			};
 
@@ -737,15 +1195,15 @@ window.__ModuleLoader__.load({
 			setAddrOpen(false);
 			cursorRef.current = 0;
 				if (host.trim().length === 0) {
-					setError("请填写服务器地址（IP 或域名）");
+					setError(T("deploy.error.hostRequired"));
 					return;
 				}
 				if (authMode === "key" && keyText.length === 0) {
-					setError("请选择 SSH 私钥文件");
+					setError(T("deploy.error.keyRequired"));
 					return;
 				}
 				if (authMode === "password" && password.length === 0) {
-					setError("请输入 SSH 密码");
+					setError(T("deploy.error.passwordRequired"));
 					return;
 				}
 				setBusy(true);
@@ -801,7 +1259,7 @@ window.__ModuleLoader__.load({
 				} catch (caught) {
 					const message = String(caught?.message ?? caught);
 					setActivation({ ok: false, error: message });
-					setError("运行时激活失败：" + message + "（可重试；仍失败请重启 DSH）");
+					setError(T("tunnel.activateFailed", { message }));
 				} finally {
 					setActivating(false);
 				}
@@ -826,35 +1284,35 @@ window.__ModuleLoader__.load({
 				h(
 					"div",
 					{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-					h("span", { style: { fontWeight: 600 } }, "远程中转（自建服务器）"),
+					h("span", { style: { fontWeight: 600 } }, T("relay.title")),
 					h(
 						"span",
 						{ style: styles.sub },
 						currentTunnel?.configured === true
-							? "已部署 · " + String(currentTunnel.controlOrigin ?? "") + (env?.runtimeTunnel?.state ? " · 运行时隧道 " + String(env.runtimeTunnel.state) : "")
-							: "一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
+							? T("relay.deployed", { origin: String(currentTunnel.controlOrigin ?? "") }) + (env?.runtimeTunnel?.state ? T("relay.runtimeTunnel", { state: String(env.runtimeTunnel.state) }) : "")
+							: T("relay.subtitle"),
 					),
 				),
-				sshMissing ? h("div", { style: styles.banner }, "本机缺少 ssh / scp / ssh-keyscan，无法部署。macOS 自带 OpenSSH，请检查 PATH。") : null,
-				assetsMissing ? h("div", { style: styles.banner }, "插件内没有可用的 relay 二进制：请在仓库执行 bash packages/dsh-m-relay/scripts/build-release.sh 后重新部署插件。") : null,
-				error !== undefined ? h("div", { style: styles.banner }, "部署错误：" + error) : null,
+				sshMissing ? h("div", { style: styles.banner }, T("relay.sshMissing")) : null,
+				assetsMissing ? h("div", { style: styles.banner }, T("relay.assetsMissing")) : null,
+				error !== undefined ? h("div", { style: styles.banner }, T("deploy.errorBanner", { message: error })) : null,
 				currentTunnel?.configured === true && status === undefined
 					? h(
 							"div",
 							{ style: styles.hintList },
-							"当前服务器：" + String(currentTunnel.controlOrigin ?? "—") + " · pin " + String(currentTunnel.pin ?? "").slice(0, 16) + "…",
-							currentTunnel.deployedAt ? "（部署于 " + relativeTime(Date.parse(currentTunnel.deployedAt)) + "）" : "",
-							" · 一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
+							T("relay.currentServer", { origin: String(currentTunnel.controlOrigin ?? "—"), pin: String(currentTunnel.pin ?? "").slice(0, 16) }),
+							currentTunnel.deployedAt ? T("relay.deployedAt", { time: relativeTime(Date.parse(currentTunnel.deployedAt)) }) : "",
+							" · " + T("relay.subtitle"),
 						)
 					: null,
 				h(
 					"div",
 					null,
-					h("span", { style: styles.fieldLabel }, "服务器地址（IP 或域名）"),
+					h("span", { style: styles.fieldLabel }, T("relay.field.host")),
 					h(
 						"div",
 						{ style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-						h("input", { style: styles.input, value: host, placeholder: "例如 relay.example.com", disabled: busy || active, onChange: (event) => setHost(event.target.value) }),
+						h("input", { style: styles.input, value: host, placeholder: T("relay.placeholder.host"), disabled: busy || active, onChange: (event) => setHost(event.target.value) }),
 						h("input", { style: { ...styles.input, flex: "0 0 88px" }, value: sshPort, placeholder: "22", disabled: busy || active, onChange: (event) => setSshPort(event.target.value) }),
 						h("input", { style: { ...styles.input, flex: "0 0 110px" }, value: user, placeholder: "root", disabled: busy || active, onChange: (event) => setUser(event.target.value) }),
 					),
@@ -862,65 +1320,65 @@ window.__ModuleLoader__.load({
 				h(
 					"div",
 					null,
-					h("span", { style: styles.fieldLabel }, "认证方式"),
+					h("span", { style: styles.fieldLabel }, T("relay.field.auth")),
 					h(
 						"div",
 						{ style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
 						h(
 							"select",
 							{ style: { ...styles.input, flex: "0 0 130px" }, value: authMode, disabled: busy || active, onChange: (event) => setAuthMode(event.target.value) },
-							h("option", { value: "key" }, "SSH 私钥文件"),
-							h("option", { value: "password" }, "SSH 密码"),
+							h("option", { value: "key" }, T("relay.auth.key")),
+							h("option", { value: "password" }, T("relay.auth.password")),
 						),
 						authMode === "key"
 							? h(
 									"label",
 									{ style: { ...styles.button, display: "inline-flex", alignItems: "center", gap: "6px" } },
-									keyName.length > 0 ? "已选择：" + keyName : "选择私钥文件",
+									keyName.length > 0 ? T("relay.keySelected", { name: keyName }) : T("relay.chooseKey"),
 									h("input", { type: "file", style: { display: "none" }, disabled: busy || active, onChange: pickKeyFile }),
 								)
-							: h("input", { style: styles.input, type: "password", value: password, placeholder: "SSH 密码（仅内存，不落盘）", disabled: busy || active, onChange: (event) => setPassword(event.target.value) }),
+							: h("input", { style: styles.input, type: "password", value: password, placeholder: T("relay.placeholder.password"), disabled: busy || active, onChange: (event) => setPassword(event.target.value) }),
 					),
 				),
 				h(
 					"details",
 					{ style: { marginTop: "8px" }, open: advancedOpen, onToggle: (event) => setAdvancedOpen(event.target.open) },
-					h("summary", { style: { ...styles.sub, cursor: "pointer" } }, "高级选项（控制端口 / bridge 端口段 / 安装目录 / 强制重装）"),
+					h("summary", { style: { ...styles.sub, cursor: "pointer" } }, T("relay.advanced")),
 					h(
 						"div",
 						{ style: styles.formGrid },
 						h(
 							"label",
 							null,
-							h("span", { style: styles.fieldLabel }, "控制端口（留空自动选择，优先 443）"),
-							h("input", { style: styles.input, value: controlPort, placeholder: "自动", disabled: busy || active, onChange: (event) => setControlPort(event.target.value) }),
+							h("span", { style: styles.fieldLabel }, T("relay.field.controlPort")),
+							h("input", { style: styles.input, value: controlPort, placeholder: T("relay.placeholder.auto"), disabled: busy || active, onChange: (event) => setControlPort(event.target.value) }),
 						),
 						h(
 							"label",
 							null,
-							h("span", { style: styles.fieldLabel }, "bridge 端口段"),
-							h("input", { style: styles.input, value: bridgeRange, placeholder: "自动（30000-30009）", disabled: busy || active, onChange: (event) => setBridgeRange(event.target.value) }),
+							h("span", { style: styles.fieldLabel }, T("relay.field.bridgeRange")),
+							h("input", { style: styles.input, value: bridgeRange, placeholder: T("relay.placeholder.bridgeRange"), disabled: busy || active, onChange: (event) => setBridgeRange(event.target.value) }),
 						),
 						h(
 							"label",
 							null,
-							h("span", { style: styles.fieldLabel }, "安装目录"),
+							h("span", { style: styles.fieldLabel }, T("relay.field.installDir")),
 							h("input", { style: styles.input, value: installDir, placeholder: "/usr/local/bin", disabled: busy || active, onChange: (event) => setInstallDir(event.target.value) }),
 						),
 						h(
 							"label",
 							{ style: { display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", opacity: 0.75 } },
 							h("input", { type: "checkbox", checked: forceReinstall, disabled: busy || active, onChange: (event) => setForceReinstall(event.target.checked) }),
-							"强制重装（会重启 relay；重复部署默认只升级）",
+							T("relay.forceReinstall"),
 						),
 					),
 				),
 				h(
 					"div",
 					{ style: { display: "flex", gap: "8px", marginTop: "10px", flexWrap: "wrap" } },
-					h(Button, { variant: "primary", onClick: () => startDeploy(), disabled: busy || active }, busy || active ? "部署中…" : done || currentTunnel?.configured === true ? "重新部署 / 升级" : "开始部署"),
-					active ? h(Button, { onClick: cancelDeploy }, "取消") : null,
-					env?.busy === true ? h("span", { style: styles.sub }, "（另一个部署正在进行）") : null,
+					h(Button, { variant: "primary", onClick: () => startDeploy(), disabled: busy || active }, busy || active ? T("relay.button.deploying") : done || currentTunnel?.configured === true ? T("relay.button.redeploy") : T("relay.button.deploy")),
+					active ? h(Button, { onClick: cancelDeploy }, T("common.cancel")) : null,
+					env?.busy === true ? h("span", { style: styles.sub }, T("relay.otherDeployRunning")) : null,
 				),
 				// AC-30/31: the address note sits right under the deploy button, before
 				// the step log (prototype dDeployPage: form card → addrNote → log → result).
@@ -932,14 +1390,14 @@ window.__ModuleLoader__.load({
 					? h(
 							"div",
 							{ style: styles.promptBox, "data-dshm-deploy-fingerprint": String(status.prompt.fingerprint ?? "") },
-							h("div", { style: { fontWeight: 600 } }, status.prompt.mismatch === true ? "⚠️ 服务器主机指纹与上次记录不一致" : "首次连接：请核对服务器主机指纹"),
+							h("div", { style: { fontWeight: 600 } }, status.prompt.mismatch === true ? T("relay.fingerprint.mismatch") : T("relay.fingerprint.first")),
 							h("div", { style: styles.mono }, String(status.prompt.keyType ?? "") + " " + String(status.prompt.fingerprint ?? "")),
-							h("div", { style: styles.sub }, "请与该服务器管理终端上 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 的输出核对；不一致请立即取消（可能存在中间人）。"),
+							h("div", { style: styles.sub }, T("relay.fingerprint.hint")),
 							h(
 								"div",
 								{ style: { display: "flex", gap: "8px" } },
-								h(Button, { variant: "primary", onClick: confirmFingerprint }, "指纹一致，继续部署"),
-								h(Button, { onClick: cancelDeploy }, "取消"),
+								h(Button, { variant: "primary", onClick: confirmFingerprint }, T("relay.fingerprint.confirm")),
+								h(Button, { onClick: cancelDeploy }, T("common.cancel")),
 							),
 						)
 					: null,
@@ -956,53 +1414,53 @@ window.__ModuleLoader__.load({
 							"div",
 						{ style: styles.successBox, "data-dshm-deploy-result": String(result.kind ?? result.mode ?? "") },
 						h("div", { style: { fontWeight: 600 } }, deployResultHeadline(result)),
-						result.kind === "upgrade" && result.serverVersion ? h("div", { style: { ...styles.mono, marginTop: "4px" }, "data-dshm-deploy-upgrade-from": String(result.serverVersion) }, "原版本：v" + String(result.serverVersion)) : null,
+						result.kind === "upgrade" && result.serverVersion ? h("div", { style: { ...styles.mono, marginTop: "4px" }, "data-dshm-deploy-upgrade-from": String(result.serverVersion) }, T("relay.result.previousVersion", { version: String(result.serverVersion) })) : null,
 						deployResultSubtitle(result) === undefined ? null : h("div", { style: styles.resultSubtitle }, deployResultSubtitle(result)),
-							h("div", { style: { ...styles.mono, marginTop: "4px" } }, "控制地址：" + String(result.controlOrigin ?? "")),
-							h("div", { style: styles.mono }, "证书 pin：" + String(result.pin ?? "")),
+							h("div", { style: { ...styles.mono, marginTop: "4px" } }, T("relay.result.controlOrigin", { origin: String(result.controlOrigin ?? "") })),
+							h("div", { style: styles.mono }, T("relay.result.pin", { pin: String(result.pin ?? "") })),
 							h(
 								"div",
 								{ style: { ...styles.mono, marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-								"App 服务器配置：",
+								T("relay.result.appConfig"),
 								h(CopyValue, { value: String(result.appConfig ?? "—"), text: result.appConfig }),
-								qr === "loading" ? h("span", { style: styles.sub }, "二维码生成中…") : qr === "unavailable" ? h("span", { style: styles.sub }, "（本机二维码渲染不可用，可复制字符串）") : null,
+								qr === "loading" ? h("span", { style: styles.sub }, T("relay.qr.generating")) : qr === "unavailable" ? h("span", { style: styles.sub }, T("relay.qr.unavailable")) : null,
 							),
-							qr !== undefined && qr !== "loading" && qr !== "unavailable" ? h("img", { src: qr, alt: "App 服务器配置二维码", style: { ...styles.qrImg, width: "150px", height: "150px", marginTop: "8px" } }) : null,
-							h("div", { style: styles.hintList }, "本机 tunnel 配置已写入：" + String(result.tunnelStateFile ?? "—") + "（secret 文件 0600：" + String(result.secretFile ?? "—") + "）"),
+							qr !== undefined && qr !== "loading" && qr !== "unavailable" ? h("img", { src: qr, alt: T("relay.qr.alt"), style: { ...styles.qrImg, width: "150px", height: "150px", marginTop: "8px" } }) : null,
+							h("div", { style: styles.hintList }, T("relay.result.tunnelWritten", { file: String(result.tunnelStateFile ?? "—"), secret: String(result.secretFile ?? "—") })),
 							(() => {
 								const view = activation ?? result.tunnelActivation;
 								if (view?.ok === true) {
 									return h(
 										"div",
 										{ style: { ...styles.hintList, color: "color-mix(in srgb, #30a46c 85%, currentColor)" } },
-										"✅ 运行时隧道已激活" + (view.origin ? "：" + String(view.origin) : "") + (view.port ? "（bridge 端口 " + String(view.port) + "）" : "") + (view.unchanged === true ? "（配置未变化，未重连）" : "") + " — 无需重载插件，可直接扫码配对。",
+										T("tunnel.activated") + (view.origin ? T("tunnel.activatedOrigin", { origin: String(view.origin) }) : "") + (view.port ? T("tunnel.activatedPort", { port: String(view.port) }) : "") + (view.unchanged === true ? T("tunnel.activatedUnchanged") : "") + T("tunnel.activatedHint"),
 									);
 								}
 								if (env?.canActivate === true) {
 									return h(
 										"div",
 										{ style: styles.promptBox },
-										h("div", { style: { fontWeight: 600 } }, "⚠️ 运行时隧道尚未激活"),
-										view?.error ? h("div", { style: styles.sub }, String(view.error)) : h("div", { style: styles.sub }, "点击「激活连接」让新 relay 立即生效（免重载插件）。"),
-										view?.rolledBack === true ? h("div", { style: styles.sub }, "已回退到旧隧道配置；本机 phone 链路未受影响。") : null,
-										h("div", { style: { display: "flex", gap: "8px" } }, h(Button, { variant: "primary", onClick: activateTunnelNow, disabled: activating }, activating ? "激活中…" : view === undefined ? "激活连接" : "重试激活")),
+										h("div", { style: { fontWeight: 600 } }, T("tunnel.notActivated")),
+										view?.error ? h("div", { style: styles.sub }, String(view.error)) : h("div", { style: styles.sub }, T("tunnel.notActivatedHint")),
+										view?.rolledBack === true ? h("div", { style: styles.sub }, T("tunnel.rolledBack")) : null,
+										h("div", { style: { display: "flex", gap: "8px" } }, h(Button, { variant: "primary", onClick: activateTunnelNow, disabled: activating }, activating ? T("tunnel.activating") : view === undefined ? T("tunnel.activate") : T("tunnel.retry"))),
 									);
 								}
-								return h("div", { style: styles.hintList }, "当前运行模式无运行时激活接口：重载插件或重启 DSH 后公网隧道生效；重载前 LAN 配对不受影响。");
+								return h("div", { style: styles.hintList }, T("tunnel.noActivation"));
 							})(),
 							h(
 								"details",
 								{ style: { marginTop: "6px" } },
-								h("summary", { style: { ...styles.sub, cursor: "pointer" } }, "查看 cordis.patch.yml 手动片段"),
+								h("summary", { style: { ...styles.sub, cursor: "pointer" } }, T("tunnel.manualSnippet")),
 								h("pre", { style: { ...styles.mono, whiteSpace: "pre-wrap", margin: "6px 0 0" } }, String(result.profileSnippet ?? "")),
 							),
-							result.nonDestructive !== null && result.nonDestructive !== undefined && result.nonDestructive.ok !== true ? h("div", { style: styles.hintList }, "⚠️ 非破坏性对比发现差异：" + JSON.stringify(result.nonDestructive)) : null,
+							result.nonDestructive !== null && result.nonDestructive !== undefined && result.nonDestructive.ok !== true ? h("div", { style: styles.hintList }, T("tunnel.diff", { diff: JSON.stringify(result.nonDestructive) })) : null,
 						)
 					: null,
 				h(
 					"div",
 					{ style: { ...styles.sub, marginTop: "8px" } },
-					"部署只新增 dshm-relay 自己的文件/用户/unit，不修改、不重启服务器上的其它服务；云安全组需手工放行控制端口与 bridge 端口段（引擎不自动改云防火墙）。",
+					T("relay.deployHint"),
 				),
 			);
 		}
@@ -1025,6 +1483,10 @@ window.__ModuleLoader__.load({
 			const [exportToast, setExportToast] = React.useState(undefined);
 			const exportToastTimer = React.useRef(undefined);
 			const lastAutoRefresh = React.useRef(0);
+			// DD-10: re-render when the desktop language switches, so every `T` call
+			// below picks up the new locale immediately (no reopening this page).
+			const [, setLocaleRevision] = React.useState(0);
+			React.useEffect(() => subscribeLocale(() => setLocaleRevision((revision) => revision + 1)), []);
  // M5: a revoked phone is a terminal record — kept in devices.json and the
  // audit log (and blocked by auth/revoked), but not rendered in the settings
  // list, so revoked history cannot crowd the active devices.
@@ -1058,7 +1520,7 @@ window.__ModuleLoader__.load({
 					anchor.remove();
 					setTimeout(() => URL.revokeObjectURL(url), 2000);
 					setExportState("done");
-					setExportToast("已下载 " + anchor.download);
+					setExportToast(T("netlog.downloaded", { file: anchor.download }));
 					clearTimeout(exportToastTimer.current);
 					exportToastTimer.current = setTimeout(() => setExportToast(undefined), 4000);
 				} catch {
@@ -1232,7 +1694,7 @@ window.__ModuleLoader__.load({
 			}
 		};
 		const rotateLeaf = async () => {
-				if (!window.confirm("用同一 CA 重签叶证书？已配对设备无需重新扫码。")) return;
+				if (!window.confirm(T("cert.rotateLeafConfirm"))) return;
 				setBusy(true);
 				try {
 					await admin("certs.rotateLeaf");
@@ -1246,8 +1708,8 @@ window.__ModuleLoader__.load({
 			};
 
 			const rotateCa = async () => {
-				if (!window.confirm("轮换 CA 会归档旧证书并撤销全部已配对设备，所有手机都必须重新扫码配对。确认继续？")) return;
-				if (!window.confirm("再次确认：这会立即断开所有手机连接。")) return;
+				if (!window.confirm(T("cert.rotateCaConfirm1"))) return;
+				if (!window.confirm(T("cert.rotateCaConfirm2"))) return;
 				setBusy(true);
 				try {
 					await admin("certs.rotateCa", { confirm: "ROTATE-CA" });
@@ -1266,16 +1728,17 @@ window.__ModuleLoader__.load({
 					const result = await admin("apns.test");
 					const failures = (result.results ?? []).filter((entry) => entry.ok !== true);
 					if (result.mode === "ready" && result.delivered === 0 && failures.length === 0) {
-						setError("APNs 已配置，但没有已注册的 push token：" + String(result.reason ?? "请先在手机上配对并注册通知"));
+						setError(T("apns.noToken", { reason: String(result.reason ?? T("apns.noTokenReason")) }));
 					} else if (failures.length > 0) {
 						setError(
-							"APNs 发送失败：" +
-								failures
+							T("apns.sendFailed", {
+								details: failures
 									.map((entry) => String(entry.status ?? "") + " " + String(entry.reason ?? entry.error ?? "unknown"))
-									.join("；"),
+									.join(T("common.listSeparator")),
+							}),
 						);
 					} else if (result.mode !== "ready") {
-						setError("APNs 当前为 " + String(result.mode) + " 模式：" + String(result.reason ?? "未配置"));
+						setError(T("apns.modeError", { mode: String(result.mode), reason: String(result.reason ?? T("apns.notConfigured")) }));
 					} else {
 						setError(undefined);
 					}
@@ -1303,25 +1766,25 @@ window.__ModuleLoader__.load({
 				h(
 					"div",
 					null,
-					h("h2", { style: styles.h2 }, "DSH-m 手机连接"),
+					h("h2", { style: styles.h2 }, T("panel.title")),
 					h(
 						"p",
 						{ style: styles.sub },
 						ready
-							? "手机与这台 Mac 处于同一网络时，用 DSH-m App 扫描二维码即可连接。"
-							: "插件尚未就绪：修复下方问题后重新打开本页。",
+							? T("panel.subtitle")
+							: T("panel.notReady"),
 					),
 				),
 				h(BindingStatusCard, { bound: status?.pairing?.bound, loaded: status !== undefined }),				h(NoticeCards, { notices: status?.notices, bound: status?.pairing?.bound, devices, busy, onAck: ackNotice }),				error !== undefined
-					? h("div", { style: styles.banner }, "无法读取插件状态：" + error)
+					? h("div", { style: styles.banner }, T("panel.statusError", { message: error }))
 					: null,
 				contract !== undefined && contract?.ok === false
 					? h(
 							"div",
 							{ style: styles.banner },
-							h("strong", null, "当前 DSH 版本不兼容"),
-							h("div", null, String(contract.error ?? "契约自检失败")),
-							h("div", { style: { opacity: 0.7, marginTop: "4px" } }, "插件依赖 DSH 的 /connect 契约（301 重定向 + cookie + /api/remote.mux）。升级 DSH 后请更新 dsh-m-link，或回退到兼容版本。"),
+							h("strong", null, T("panel.incompatible")),
+							h("div", null, String(contract.error ?? T("panel.contractFailed"))),
+							h("div", { style: { opacity: 0.7, marginTop: "4px" } }, T("panel.contractHint")),
 						)
 					: null,
 				h(
@@ -1330,8 +1793,8 @@ window.__ModuleLoader__.load({
 					h(
 						"div",
 						{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-						h("span", { style: { fontWeight: 600 } }, h(StatusDot, { ready, contract, started: status?.started }), ready ? "服务在线" : "服务未就绪"),
-						h("span", { style: styles.sub }, "v" + String(status?.version ?? "…") + " · TLS 端口 " + String(tls.port ?? "—")),
+						h("span", { style: { fontWeight: 600 } }, h(StatusDot, { ready, contract, started: status?.started }), ready ? T("panel.online") : T("panel.offline")),
+						h("span", { style: styles.sub }, T("panel.versionPort", { version: String(status?.version ?? "…"), port: String(tls.port ?? "—") })),
 					),
 				),
 				h(
@@ -1340,11 +1803,11 @@ window.__ModuleLoader__.load({
 					h(
 						"div",
 						{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-						h("span", { style: { fontWeight: 600 } }, "配对码"),
+						h("span", { style: { fontWeight: 600 } }, T("pair.code.title")),
 						h(
 							"span",
 							{ style: styles.sub },
-							pairCode?.locked === true ? "错误次数过多，已作废" : codeValue ? "手机 App → 输入配对码（无需扫码）" : "正在生成配对码…",
+							pairCode?.locked === true ? T("pair.code.locked") : codeValue ? T("pair.code.enterHint") : T("pair.code.generating"),
 						),
 					),
 					h(
@@ -1359,16 +1822,16 @@ window.__ModuleLoader__.load({
 							},
 							codeGrouped,
 						),
-						h(Button, { onClick: refreshCode, disabled: busy, variant: "primary" }, "刷新配对码"),
+						h(Button, { onClick: refreshCode, disabled: busy, variant: "primary" }, T("pair.code.refresh")),
 					),
 					h("div", { style: styles.progressTrack }, h("div", { style: styles.progressFill(codePercent, pairCode?.locked === true ? "#e5484d" : "#30a46c") })),
 					h(
 						"div",
 						{ style: { ...styles.sub, display: "flex", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" } },
-						h("span", null, codeExpired ? "已过期，正在自动刷新…" : codeValue ? "剩余 " + String(Math.ceil(codeRemainingMs / 1000)) + " 秒" : "—"),
-						h("span", null, "输错 " + String(pairCode?.maxAttempts ?? 5) + " 次作废 · 剩余 " + String(pairCode?.attemptsLeft ?? "—") + " 次"),
+						h("span", null, codeExpired ? T("pair.code.expiredRefreshing") : codeValue ? T("pair.code.remaining", { seconds: String(Math.ceil(codeRemainingMs / 1000)) }) : "—"),
+						h("span", null, T("pair.code.attempts", { max: String(pairCode?.maxAttempts ?? 5), left: String(pairCode?.attemptsLeft ?? "—") })),
 					),
-					h("div", { style: { ...styles.sub, marginTop: "2px" } }, "码 2 分钟有效，仅可用一次；点「刷新配对码」立即更换。手机与 Mac 同一 Wi-Fi 时可自动发现，或已配置远程服务器时经公网配对。"),
+					h("div", { style: { ...styles.sub, marginTop: "2px" } }, T("pair.code.hint")),
 				),
 				h(RemoteRelayCard, null),
 				h(
@@ -1384,18 +1847,18 @@ window.__ModuleLoader__.load({
 										type: "button",
 										style: styles.qrButton,
 										onClick: () => setQrZoom(true),
-										title: "点击放大二维码",
-										"aria-label": "放大配对二维码",
+										title: T("pair.qr.zoomHint"),
+										"aria-label": T("pair.qr.zoomAria"),
 										"data-dshm-qr-zoom": "trigger",
 									},
-									h("img", { src: pairing.qr.dataUrl, style: styles.qrImg, alt: "配对二维码", "data-dshm-qr": "pair" }),
+									h("img", { src: pairing.qr.dataUrl, style: styles.qrImg, alt: T("pair.qr.alt"), "data-dshm-qr": "pair" }),
 								)
-							: h("div", { style: styles.qrPlaceholder }, pairing?.qr?.error ? "二维码渲染不可用：" + pairing.qr.error : "正在生成二维码…"),
+							: h("div", { style: styles.qrPlaceholder }, pairing?.qr?.error ? T("pair.qr.error", { message: pairing.qr.error }) : T("pair.qr.generating")),
 						secondsLeft > 0
-							? h("div", { style: styles.sub }, "二维码 " + String(secondsLeft) + " 秒后过期" + (pairing?.qr?.ok === true ? " · 点击放大" : ""))
-							: h("div", { style: styles.sub }, ready ? "二维码已过期，点击刷新" : "—"),
+							? h("div", { style: styles.sub }, T("pair.qr.expiresIn", { seconds: String(secondsLeft) }) + (pairing?.qr?.ok === true ? T("pair.qr.clickToZoom") : ""))
+							: h("div", { style: styles.sub }, ready ? T("pair.qr.expired") : "—"),
 						h("div", { style: { display: "flex", gap: "8px" } },
-							h(Button, { onClick: refreshPairing, disabled: busy, variant: "primary" }, "刷新二维码"),
+							h(Button, { onClick: refreshPairing, disabled: busy, variant: "primary" }, T("pair.qr.refresh")),
 							h(Button, {
 								onClick: async () => {
 									try {
@@ -1404,9 +1867,9 @@ window.__ModuleLoader__.load({
  /* ignore */
 									}
 								},
-							}, "复制配对信息"),
+							}, T("pair.copy")),
 						),
-						h("div", { style: { ...styles.sub, textAlign: "center" } }, "二维码只在这里显示；配对一个手机后请刷新。"),
+						h("div", { style: { ...styles.sub, textAlign: "center" } }, T("pair.qr.note")),
 					),
 					h(
 						"div",
@@ -1414,14 +1877,14 @@ window.__ModuleLoader__.load({
 						h(
 							"div",
 							{ style: styles.card },
-							h("div", { style: { ...styles.label, marginBottom: "4px" } }, "连接信息"),
-							h(Row, { label: "监听地址", first: true }, h("span", { style: styles.mono }, (tls.bindHost ?? "—") + ":" + String(tls.port ?? "—"))),
-							h(Row, { label: "CA 指纹 (SPKI pin)", mono: true }, h(CopyValue, { value: shortenFingerprint(tls.caPin), text: tls.caPin })),
-							h(Row, { label: "叶证书 SHA-256", mono: true }, h(CopyValue, { value: shortenFingerprint(tls.leafFingerprint256), text: tls.leafFingerprint256 })),
-							h(Row, { label: "叶证书到期" }, String(tls.leafNotAfter ?? "—")),
+							h("div", { style: { ...styles.label, marginBottom: "4px" } }, T("conn.title")),
+							h(Row, { label: T("conn.listenAddress"), first: true }, h("span", { style: styles.mono }, (tls.bindHost ?? "—") + ":" + String(tls.port ?? "—"))),
+							h(Row, { label: T("conn.caFingerprint"), mono: true }, h(CopyValue, { value: shortenFingerprint(tls.caPin), text: tls.caPin })),
+							h(Row, { label: T("conn.leafSha"), mono: true }, h(CopyValue, { value: shortenFingerprint(tls.leafFingerprint256), text: tls.leafFingerprint256 })),
+							h(Row, { label: T("conn.leafExpiry") }, String(tls.leafNotAfter ?? "—")),
 							h(
 								Row,
-								{ label: "手机可见 origin" },
+								{ label: T("conn.phoneOrigin") },
 								(status?.deviceEndpoints ?? status?.endpoints ?? []).map((endpoint) => endpoint.url).join(" · ") || "—",
 							),
 							(() => {
@@ -1429,53 +1892,53 @@ window.__ModuleLoader__.load({
 								const localOnly = (status?.endpoints ?? []).map((endpoint) => endpoint.url).filter((url) => !deviceUrls.includes(url));
 								return localOnly.length === 0
 									? null
-									: h(Row, { label: "本机 origin（不发给手机）" }, localOnly.join(" · "));
+									: h(Row, { label: T("conn.localOrigin") }, localOnly.join(" · "));
 							})(),
 							(() => {
 								const tunnel = status?.tunnel;
 								if (tunnel === undefined || tunnel === null) {
-									return h(Row, { label: "远程服务器" }, "未配置（LAN 直连；可选：在插件 tunnel.enabled 开启后经自建中继）");
+									return h(Row, { label: T("conn.relay") }, T("conn.relayUnconfigured"));
 								}
 								const tunnelState =
 									tunnel.state === "ready"
-										? "已连接 · " + String(tunnel.origin ?? "—")
+										? T("conn.relayConnected", { origin: String(tunnel.origin ?? "—") })
 										: tunnel.state === "connecting"
-											? "连接中…"
+											? T("conn.relayConnecting")
 											: tunnel.state === "error"
-												? "连接失败：" + String(tunnel.lastError ?? "unknown")
+												? T("conn.relayFailed", { message: String(tunnel.lastError ?? "unknown") })
 												: tunnel.state === "disabled"
-													? "未启用"
-													: String(tunnel.state ?? "未知");
-								return h(Row, { label: "远程服务器" }, tunnelState);
+													? T("common.disabled")
+													: String(tunnel.state ?? T("common.unknown"));
+								return h(Row, { label: T("conn.relay") }, tunnelState);
 							})(),
 							h(
 								Row,
-								{ label: "局域网发现 (Bonjour)" },
+								{ label: T("conn.bonjour") },
 								status?.bonjour?.enabled === false
-									? "已关闭（bonjour.enabled=false）"
+									? T("conn.bonjourDisabled")
 									: status?.bonjour?.active === true
-										? "已广播 _dshm._tcp" + (status?.bonjour?.instance ? " · " + String(status.bonjour.instance) : "")
-										: "未启用（仅在 bindHost=0.0.0.0 时广播）",
+										? T("conn.bonjourBroadcast") + (status?.bonjour?.instance ? " · " + String(status.bonjour.instance) : "")
+										: T("conn.bonjourInactive"),
 							),
 							h(
 								Row,
-								{ label: "APNs 推送" },
+								{ label: T("conn.apns") },
 								apns.mode === "ready"
-									? "已配置 (" + String(apns.environment ?? "production") + ")" + (apns.topic ? " · topic " + String(apns.topic) : "")
+									? T("conn.apnsConfigured", { environment: String(apns.environment ?? "production") }) + (apns.topic ? " · topic " + String(apns.topic) : "")
 									: apns.mode === "stub"
-										? "stub（未配置，仅记录）"
-										: "错误：" + String(apns.reason ?? "unknown"),
+										? T("conn.apnsStub")
+										: T("conn.apnsError", { message: String(apns.reason ?? "unknown") }),
 							),
 						),
 						h(
 							"div",
 							{ style: styles.card },
 							h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
-								h("span", { style: { ...styles.label, marginBottom: "4px" } }, "已配对设备 (" + String(activeDevices.length) + ")"),
-								h("span", { style: styles.sub }, "撤销后该设备立即断开并拉黑"),
+								h("span", { style: { ...styles.label, marginBottom: "4px" } }, T("devices.title", { count: String(activeDevices.length) })),
+								h("span", { style: styles.sub }, T("devices.hint")),
 							),
 							activeDevices.length === 0
-								? h("div", { style: { ...styles.sub, padding: "8px 0 2px" } }, "还没有已配对设备。")
+								? h("div", { style: { ...styles.sub, padding: "8px 0 2px" } }, T("devices.empty"))
 								: activeDevices.map((device) =>
 										h(
 											"div",
@@ -1487,7 +1950,7 @@ window.__ModuleLoader__.load({
 												h(
 													"span",
 													{ style: { ...styles.sub, ...styles.mono } },
-													"最近活跃 " + relativeTime(device.lastSeenAt),
+													T("devices.lastActive", { time: relativeTime(device.lastSeenAt) }),
 												),
 											),
 											h(
@@ -1496,14 +1959,14 @@ window.__ModuleLoader__.load({
 												h(
 													"span",
 													{ style: styles.badge, title: device.pushTokenFingerprint ? "APNs token ·" + device.pushTokenFingerprint : undefined },
-													device.hasPushToken ? "在线 · 可推送" : "已配对",
+													device.hasPushToken ? T("devices.pushReady") : T("devices.paired"),
 												),
 												confirmRevoke === device.deviceId
 													? h("span", { style: { display: "flex", gap: "6px" } },
-															h(Button, { variant: "danger", onClick: () => revoke(device.deviceId), disabled: busy }, "确认撤销"),
-															h(Button, { onClick: () => setConfirmRevoke(undefined) }, "取消"),
+															h(Button, { variant: "danger", onClick: () => revoke(device.deviceId), disabled: busy }, T("devices.confirmRevoke")),
+															h(Button, { onClick: () => setConfirmRevoke(undefined) }, T("common.cancel")),
 														)
-													: h(Button, { variant: "danger", onClick: () => setConfirmRevoke(device.deviceId), disabled: busy }, "撤销"),
+													: h(Button, { variant: "danger", onClick: () => setConfirmRevoke(device.deviceId), disabled: busy }, T("devices.revoke")),
 											),
 										),
 									),
@@ -1514,23 +1977,23 @@ window.__ModuleLoader__.load({
 							h(
 								"div",
 								{ style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
-								h("span", { style: { ...styles.label, marginBottom: "4px" } }, "本地数据"),
-								h("button", { type: "button", style: styles.linkButton, onClick: () => setShowAudit(!showAudit) }, showAudit ? "收起审计" : "查看审计"),
+								h("span", { style: { ...styles.label, marginBottom: "4px" } }, T("localData.title")),
+								h("button", { type: "button", style: styles.linkButton, onClick: () => setShowAudit(!showAudit) }, showAudit ? T("localData.hideAudit") : T("localData.showAudit")),
 							),
-							h(Row, { label: "设备注册表", first: true, mono: true }, String(status?.dataDir ?? "—") + "/devices.json"),
-							h(Row, { label: "证书目录" }, "plugin-data/dsh-m-link/tls"),
+							h(Row, { label: T("localData.deviceRegistry"), first: true, mono: true }, String(status?.dataDir ?? "—") + "/devices.json"),
+							h(Row, { label: T("localData.certDir") }, "plugin-data/dsh-m-link/tls"),
 							h(
 								"div",
 								{ style: { ...styles.row, ...styles.rowBorder, flexWrap: "wrap", justifyContent: "flex-start" } },
-								h(Button, { onClick: rotateLeaf, disabled: busy, title: "同一 CA 重签叶证书，CA pin 不变" }, "重签叶证书"),
-								h(Button, { onClick: rotateCa, disabled: busy, variant: "danger", title: "归档 CA 并撤销全部设备，需要所有手机重新配对" }, "轮换 CA"),
-								h(Button, { onClick: sendTestNotification, disabled: busy, title: "通过 APNs 或 stub 发送一条测试通知" }, "发送测试通知"),
+								h(Button, { onClick: rotateLeaf, disabled: busy, title: T("cert.rotateLeafTitle") }, T("cert.rotateLeaf")),
+								h(Button, { onClick: rotateCa, disabled: busy, variant: "danger", title: T("cert.rotateCaTitle") }, T("cert.rotateCa")),
+								h(Button, { onClick: sendTestNotification, disabled: busy, title: T("apns.testTitle") }, T("apns.test")),
 								h(Button, {
 									variant: "primary",
 									onClick: exportNetlog,
 									disabled: exportDisabled,
-									title: auditEmpty === true ? "暂无审计记录" : "导出插件审计日志（zip，仅本机生成）",
-								}, exportState === "generating" ? "正在生成…" : "导出网络日志"),
+									title: auditEmpty === true ? T("netlog.emptyTitle") : T("netlog.exportTitle"),
+								}, exportState === "generating" ? T("netlog.generating") : T("netlog.export")),
 							),
 							h(
 								"div",
@@ -1539,19 +2002,19 @@ window.__ModuleLoader__.load({
 									"data-dshm-netlog-note": String(exportState) + (auditEmpty === true ? "-empty" : ""),
 								},
 								exportState === "error"
-									? "导出失败：无法读取审计日志，请重试。"
+									? T("netlog.failed")
 									: exportState === "done"
-										? "已生成并下载；可在「下载」文件夹中找到。"
+										? T("netlog.ready")
 										: auditEmpty === true
-											? "暂无审计记录，暂时没有可导出的内容。"
-											: "导出为 zip：插件审计日志 + 版本与系统信息；仅本机生成，不上传。",
+											? T("netlog.empty")
+											: T("netlog.description"),
 							),
 							showAudit
 								? h(
 										"div",
 										{ style: styles.auditList },
 										audit.length === 0
-											? h("div", { style: styles.sub }, "暂无审计记录")
+											? h("div", { style: styles.sub }, T("netlog.emptyShort"))
 											: audit.map((line, index) =>
 													h(
 														"div",
@@ -1572,21 +2035,21 @@ window.__ModuleLoader__.load({
 								onClick: () => setQrZoom(false),
 								role: "dialog",
 								"aria-modal": "true",
-								"aria-label": "放大的配对二维码",
+								"aria-label": T("pair.qr.zoomAriaOverlay"),
 								"data-dshm-qr-overlay": "zoom",
 							},
 							h(
 								"div",
 								{ style: styles.qrOverlayCard, onClick: (event) => event.stopPropagation() },
-								h("img", { src: pairing.qr.dataUrl, style: styles.qrOverlayImg, alt: "配对二维码（放大）", "data-dshm-qr": "pair-zoom" }),
-								h("div", { style: styles.qrOverlayHint }, "手机 App 扫描此二维码 · 按 ESC 或点击空白处关闭"),
+								h("img", { src: pairing.qr.dataUrl, style: styles.qrOverlayImg, alt: T("pair.qr.altZoom"), "data-dshm-qr": "pair-zoom" }),
+								h("div", { style: styles.qrOverlayHint }, T("pair.qr.overlayHint")),
 							),
 						)
 					: null,
 				h(
 					"p",
 					{ style: styles.footer },
-					"安全提示：手机配对后等同于本机 owner 权限（可执行命令）。手机丢失时请立即撤销设备。配对令牌仅在本页显示，不写入日志与磁盘" + (status?.debugEnabled ? "（当前实例开启了 debug 通道，仅用于联调）" : "") + "。",
+					T("panel.securityNote", { debug: status?.debugEnabled ? T("panel.securityNoteDebug") : "" }),
 				),
 				exportToast !== undefined
 					? h("div", { style: styles.toast, role: "status", "aria-live": "polite", "data-dshm-netlog-toast": "" }, exportToast)
@@ -1594,16 +2057,46 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		const inject = ["slots"];
+		// `locale` (DD-10): the host client locale service owns the panel
+		// namespace (`register` + `bind`). An old host without the service still
+		// loads the panel — the `apply` guard below keeps the zh fallback path.
+		const inject = ["slots", "locale"];
 
 		function apply(ctx) {
+			const locale = ctx?.locale;
+			if (locale !== undefined && typeof locale.register === "function" && typeof locale.bind === "function") {
+				try {
+					const register = () => locale.register(LOCALE_NS, { zh: MESSAGES.zh, en: MESSAGES.en });
+					// ctx.effect ties the dictionary to this plugin instance (HMR/dispose);
+					// the unit-test shim has no effect(), so register directly there.
+					if (typeof ctx.effect === "function") ctx.effect(register, "dsh-m-link: panel dictionaries");
+					else register();
+				} catch (error) {
+					// Duplicate registration after a re-apply: keep the existing dictionary
+					// and still bind below (the host already owns it).
+					console.warn("[dsh-m-link] panel dictionary registration failed", error);
+				}
+				T = locale.bind(LOCALE_NS);
+				// C-3: any desktop language other than Chinese is reported as `en`
+				// (the plugin dictionary's fallback chain terminates at `en`, DD-13).
+				currentLanguage = () => {
+					try {
+						return locale.getSnapshot().active === "zh" ? "zh" : "en";
+					} catch {
+						return "zh";
+					}
+				};
+				if (typeof locale.subscribe === "function") {
+					subscribeLocale = (listener) => locale.subscribe(listener);
+				}
+			}
 			ctx.slots.inject("settings.section", () =>
 				ctx.slots.register(
 					{
 						name: "settings.section",
 						id: "dsh-m-link",
 						order: 90,
-						label: () => "DSH-m 手机连接",
+						label: () => T("panel.title"),
 						inject: () => ({}),
 					},
 					DshmPanel,

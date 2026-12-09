@@ -357,7 +357,7 @@ final class HTTPConnection {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [weak self] in
                 guard let self else {
-                    continuation.resume(throwing: LinkError.transport("连接已释放"))
+                    continuation.resume(throwing: LinkError.transport(L10n.t("连接已释放")))
                     return
                 }
                 self.begin(request: request, timeout: timeout, continuation: continuation)
@@ -370,12 +370,12 @@ final class HTTPConnection {
  // Only a connection claimed from the pool can be closed before the
  // request starts; let the caller rebuild instead of surfacing a
  // spurious transport error.
-            continuation.resume(throwing: preSendFailure(LinkError.transport("连接已关闭")))
+            continuation.resume(throwing: preSendFailure(LinkError.transport(L10n.t("连接已关闭"))))
             return
         }
         if pending != nil {
  // Defensive: the pool never hands out a busy connection.
-            continuation.resume(throwing: LinkError.transport("连接忙"))
+            continuation.resume(throwing: LinkError.transport(L10n.t("连接忙")))
             return
         }
         didSend = false
@@ -412,14 +412,14 @@ final class HTTPConnection {
 
     private func sendPending() {
         guard let pending, let connection else {
-            handleClosure(LinkError.transport("连接已关闭"))
+            handleClosure(LinkError.transport(L10n.t("连接已关闭")))
             return
         }
         didSend = true
         connection.send(content: pending.bytes, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             if let error {
-                self.handleClosure(LinkError.transport("发送失败：" + NetworkErrorInterpreter.message(for: error)))
+                self.handleClosure(LinkError.transport(L10n.f("发送失败：%@", NetworkErrorInterpreter.message(for: error))))
                 return
             }
             self.scheduleFirstByteWatchdog()
@@ -476,7 +476,7 @@ final class HTTPConnection {
             if pending != nil, let response = parser.finishOnClose() {
                 completeResponse(response)
             } else {
-                failPending(LinkError.transport("接收失败：" + NetworkErrorInterpreter.message(for: error)))
+                failPending(LinkError.transport(L10n.f("接收失败：%@", NetworkErrorInterpreter.message(for: error))))
                 closeInternal(notifyPool: true)
             }
             return
@@ -485,7 +485,7 @@ final class HTTPConnection {
             if pending != nil, let response = parser.finishOnClose() {
                 completeResponse(response)
             } else {
-                failPending(LinkError.transport("连接提前关闭"))
+                failPending(LinkError.transport(L10n.t("连接提前关闭")))
                 closeInternal(notifyPool: true)
             }
             return
@@ -594,7 +594,7 @@ final class HTTPConnection {
                 "port": Int(port),
             ]
         )
-        failPending(LinkError.timeout("首字节超时（复用连接 \(Int(waitedMs))ms 无响应）：\(endpoint)"))
+        failPending(LinkError.timeout(L10n.f("首字节超时（复用连接 %lldms 无响应）：%@", Int(waitedMs), endpoint)))
         closeInternal(notifyPool: true)
     }
 
@@ -633,10 +633,10 @@ final class HTTPConnection {
                 wait.continuation.resume(returning: checkInAfterReady())
             }
         case .failed(let error):
-            handleClosure(LinkError.transport("连接 \(host):\(port) 失败：" + NetworkErrorInterpreter.message(for: error)))
+            handleClosure(LinkError.transport(L10n.f("连接 %@:%@ 失败：%@", host, String(port), NetworkErrorInterpreter.message(for: error))))
         case .waiting(let error):
  // TLS pin mismatch usually surfaces here as a cert/trust error.
-            handleClosure(LinkError.transport("连接 \(host):\(port) 等待中：" + NetworkErrorInterpreter.message(for: error)))
+            handleClosure(LinkError.transport(L10n.f("连接 %@:%@ 等待中：%@", host, String(port), NetworkErrorInterpreter.message(for: error))))
         case .cancelled:
             handleClosure(LinkError.cancelled)
         default:
@@ -684,7 +684,7 @@ final class HTTPConnection {
         if let pending {
             self.pending = nil
             pending.timeoutItem?.cancel()
-            pending.continuation.resume(throwing: preSendFailure(LinkError.transport("连接已关闭")))
+            pending.continuation.resume(throwing: preSendFailure(LinkError.transport(L10n.t("连接已关闭"))))
         }
         ready = false
         connection?.stateUpdateHandler = nil

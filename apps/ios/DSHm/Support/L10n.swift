@@ -73,9 +73,10 @@ enum L10n {
         return preferred.hasPrefix("zh") ? .zhHans : .english
     }
 
- /// Locale matching `effectiveLanguage` (RelativeDateTimeFormatter & co).
+    /// Locale matching `effectiveLanguage` (RelativeDateTimeFormatter & co).
+    /// The identifier comes from the `AppLanguage` registry (DD-06).
     static var displayLocale: Locale {
-        effectiveLanguage == .english ? Locale(identifier: "en_US") : Locale(identifier: "zh_Hans_CN")
+        Locale(identifier: effectiveLanguage.displayLocaleIdentifier)
     }
 
  // MARK: - Caches
@@ -107,13 +108,11 @@ enum L10n {
             return cached
         }
         cacheLock.unlock()
-        let resolved: Bundle?
-        switch language {
-        case .english:
-            resolved = Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:))
-        case .zhHans, .system:
-            resolved = Bundle.main.path(forResource: "zh-Hans", ofType: "lproj").flatMap(Bundle.init(path:))
-        }
+        // No language switch here: the bundle name comes from the AppLanguage
+        // registry, so a new language only has to be registered once (DD-06).
+        let resolved = Bundle.main
+            .path(forResource: language.resourceBundleName, ofType: "lproj")
+            .flatMap(Bundle.init(path:))
         if let resolved {
             cacheLock.lock()
             cachedBundles[language] = resolved

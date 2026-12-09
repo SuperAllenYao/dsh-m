@@ -1133,7 +1133,7 @@ final class SessionViewModel: ObservableObject {
         } catch {
             let detail = FrameDecodeFailure.describe(error, frame: value)
             dbg("frame decode failed: " + detail)
-            streamErrorText = "帧解析失败: " + detail
+            streamErrorText = L10n.f("帧解析失败: %@", detail)
         }
     }
 
@@ -1278,6 +1278,12 @@ final class SessionViewModel: ObservableObject {
                     self.pauseHistoryFillForOffline()
                 }
             }
+ // 多 Mac（AC-09）：档案切换后清空旧 Mac 的指标，再在新连接上重读（DD-05）。
+        headerProfileCancellable = link.$boundProfileId
+            .receive(on: RunLoop.main)
+            .sink { [weak self] profileId in
+                self?.refreshHeaderMetricsOnProfileChange(profileId)
+            }
     }
 
     func start() {
@@ -1294,6 +1300,11 @@ final class SessionViewModel: ObservableObject {
  // changes, and a stop()/start() cycle clears the local cache.
         applyPendingUserQuestionWaterfalls(link.pendingUserQuestionWaterfalls(forSession: sessionId))
         detailOnScreen = true
+ // 头部指标（AC-01～AC-05）：打开详情先用快照/缓存投影播种，落到屏幕后再补读一次。
+        observedHeaderProfileId = link.boundProfileId
+        lastHeaderLinkConnected = link.phase.isConnected
+        seedHeaderSpeedFromJournal()
+        refreshHeaderMetrics(reason: "detail-open")
  // task-2：打开详情 = 用户可见的恢复入口。链路正在退避等待
  // （.reconnecting /.disconnected）时立即重连，否则首窗与历史补齐要等下一次
  // 退避（0.5–10 s），用户看到的就是「进详情后很多秒进度条才开始加载」。
@@ -1352,6 +1363,164 @@ final class SessionViewModel: ObservableObject {
         projV1HistoryProgressValue = nil
         lazyFullFetchInFlight.removeAll()
         lazyFullFetched.removeAll()
+        cancelHeaderMetricsTasks()
+    }
+
+    // MARK: - 头部指标（AC-01～AC-11，DD-01/DD-03/DD-05）
+
+    /// 头部第二行尾段的速度（`42 tok/s`）；nil = 无数据整段不占位（AC-04）。
+    @Published private(set) var headerSpeedText: String?
+    /// 头部第二行尾段的充值钱包（`¥12.34`），按宿主顺序；空 = 隐藏余额（AC-08）。
+    @Published private(set) var headerBalanceSegments: [String] = []
+    /// 「速度 · 余额…」（不含 Mac 名与首个分隔符）；nil = 这一行只剩 Mac 名。
+    var headerMetricsDetailText: String? {
+        SessionHeaderMetrics.detailText(speedSegment: headerSpeedText, balanceSegments: headerBalanceSegments)
+    }
+
+    private var headerStatsRefreshTask: Task<Void, Never>?
+    private var headerAccountRefreshTask: Task<Void, Never>?
+    private var lastHeaderStatsRequestAt: Date?
+    private var observedHeaderProfileId: UUID?
+    private var lastHeaderLinkConnected = false
+    private var headerProfileCancellable: AnyCancellable?
+
+    /// 会改变 `sessionStats` 投影的事件（DD-03）：step 结算 / 回合结算 /
+    /// 助手消息落地。只在这些边界落一次节流刷新，不做高频轮询。
+    private static let headerStatsEventTypes: Set<String> = [
+        "step/end", "turn/end", "assistant/message",
+    ]
+
+    /// 详情打开、回前台、重连、切 Mac 后的统一刷新入口（AC-05/AC-10）：
+    /// 速度强制补读一次投影；余额重查账号（未登录/失败按 AC-08 隐藏）。
+    func refreshHeaderMetrics(reason: String) {
+        guard detailOnScreen else { return }
+        dbg("header metrics refresh: " + reason)
+        scheduleHeaderStatsRefresh(force: true)
+        refreshHeaderAccountBalance()
+    }
+
+    /// 打开详情播种：follow 快照（或首屏缓存快照）已带 `sessionStats`。
+    private func seedHeaderSpeedFromJournal() {
+        headerSpeedText = SessionHeaderMetrics.speedSegment(fromSessionStats: journal.projection("sessionStats"))
+    }
+
+    private func noteHeaderStatsEvent(_ type: String) {
+        guard Self.headerStatsEventTypes.contains(type) else { return }
+        scheduleHeaderStatsRefresh(force: false)
+    }
+
+    /// ≥2 秒节流（DD-03）：立即落一次或排到窗口末尾；事件连续时只保留最后一次。
+    private func scheduleHeaderStatsRefresh(force: Bool) {
+        guard detailOnScreen, let link, link.phase.isConnected else { return }
+        let now = Date()
+        let elapsed = lastHeaderStatsRequestAt.map { now.timeIntervalSince($0) } ?? Double.greatestFiniteMagnitude
+        let delay = force ? 0 : max(0, 2 - elapsed)
+        headerStatsRefreshTask?.cancel()
+        headerStatsRefreshTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self, self.detailOnScreen else { return }
+            await self.fetchHeaderProjections()
+        }
+    }
+
+    /// 一元 `session/projections`（`SessionProjectionsRequest = { sessionId }`）。
+    /// 失败/断线保留最后一次已知值（AC-10），不清空。
+    private func fetchHeaderProjections() async {
+        guard let link, link.phase.isConnected else { return }
+        let generation = link.generation
+        let profileId = link.boundProfileId
+        lastHeaderStatsRequestAt = Date()
+        do {
+            let value = try await link.unary(
+                "session/projections",
+                args: ["request": .object(["sessionId": .string(sessionId)])]
+            )
+            guard !Task.isCancelled, isCurrentHeaderContext(generation: generation, profileId: profileId) else { return }
+            applyHeaderProjections(value)
+        } catch {
+            dbg("header session/projections failed: " + NetworkErrorInterpreter.message(for: error))
+        }
+    }
+
+    /// 投影返回值：`{kind, asOfSeq, values}`（sequenced / migration-required 都有 values）。
+    private func applyHeaderProjections(_ value: JSONValue?) {
+        guard let object = value?.objectValue,
+              let stats = object["values"]?["sessionStats"] else { return }
+        headerSpeedText = SessionHeaderMetrics.speedSegment(fromSessionStats: stats)
+    }
+
+    /// 对当前 Mac 重查账号状态与充值钱包（DD-02）。
+    private func refreshHeaderAccountBalance() {
+        guard detailOnScreen, let link, link.phase.isConnected else { return }
+        let generation = link.generation
+        let profileId = link.boundProfileId
+        headerAccountRefreshTask?.cancel()
+        headerAccountRefreshTask = Task { [weak self] in
+            await self?.fetchHeaderAccountBalance(generation: generation, profileId: profileId)
+        }
+    }
+
+    private func fetchHeaderAccountBalance(generation: Int, profileId: UUID?) async {
+        guard let link else { return }
+        do {
+            let state = try await link.unary("account/getState")
+            guard !Task.isCancelled,
+                  isCurrentHeaderContext(generation: generation, profileId: profileId) else { return }
+            guard SessionHeaderMetrics.accountHasStoredCredential(state) else {
+                // API Key / 未登录：整段隐藏，不显示 ¥0.00（AC-08）。
+                headerBalanceSegments = []
+                return
+            }
+            let client = SessionHeaderMetrics.accountClientMetadata(
+                version: Self.clientBundleVersion,
+                locale: L10n.effectiveLanguage.locale?.identifier ?? Locale.current.identifier,
+                timeZone: .current
+            )
+            let balance = try await link.unary("account/getBalance", args: ["client": .object(client)])
+            guard !Task.isCancelled,
+                  isCurrentHeaderContext(generation: generation, profileId: profileId) else { return }
+            headerBalanceSegments = SessionHeaderMetrics.balanceSegments(fromBalance: balance)
+        } catch {
+            // 在线查询失败 → 隐藏（AC-08）；链路已断则保留最后一次已知值（AC-10）。
+            guard !Task.isCancelled,
+                  link.phase.isConnected,
+                  isCurrentHeaderContext(generation: generation, profileId: profileId) else { return }
+            dbg("header account balance failed: " + NetworkErrorInterpreter.message(for: error))
+            headerBalanceSegments = []
+        }
+    }
+
+    /// 慢响应写回前的上下文校验：重连 / 切 Mac 后的旧结果必须丢弃（DD-05）。
+    private func isCurrentHeaderContext(generation: Int, profileId: UUID?) -> Bool {
+        guard let link else { return false }
+        return link.generation == generation && link.boundProfileId == profileId
+    }
+
+    private func refreshHeaderMetricsOnProfileChange(_ profileId: UUID?) {
+        guard profileId != observedHeaderProfileId else { return }
+        observedHeaderProfileId = profileId
+        headerSpeedText = nil
+        headerBalanceSegments = []
+        lastHeaderStatsRequestAt = nil
+        guard profileId != nil, let link, link.phase.isConnected else { return }
+        refreshHeaderMetrics(reason: "mac-switch")
+    }
+
+    private func cancelHeaderMetricsTasks() {
+        headerStatsRefreshTask?.cancel()
+        headerStatsRefreshTask = nil
+        headerAccountRefreshTask?.cancel()
+        headerAccountRefreshTask = nil
+        lastHeaderStatsRequestAt = nil
+    }
+
+    /// `AccountClientMetadata.version`：客户端构建版本（宿主只透传成请求头）。
+    private static var clientBundleVersion: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        guard let version, !version.isEmpty else { return "0" }
+        return version
     }
 
  /// Called when the link generation changed (reconnect): rebuild from snapshot.
@@ -1364,6 +1533,8 @@ final class SessionViewModel: ObservableObject {
  // `model/selection` 事件）。
             lastModelSelectionEventAt = nil
             startModelRefollowIfNeeded()
+ // AC-10：重连后补读余额；速度由新 follow 快照的 projections 覆盖。
+            refreshHeaderAccountBalance()
         }
         maybeFlushQueued()
         resetFileChangesExactFetch(reason: "generation-change")
@@ -1401,6 +1572,8 @@ final class SessionViewModel: ObservableObject {
     func refreshFromSilentPush() {
         guard let link, link.phase.isConnected else { return }
         reopenStream()
+ // 账号余额可能在后台变化；速度由新快照覆盖。
+        refreshHeaderAccountBalance()
     }
 
     private func openStream() {
@@ -1411,7 +1584,7 @@ final class SessionViewModel: ObservableObject {
  // bounded deadline (see DeferredStreamOpenPolicy).
             armDeferredStreamOpen()
             isLoading = rows.isEmpty
-            streamErrorText = link.phase.isBusy ? nil : "连接未就绪"
+            streamErrorText = link.phase.isBusy ? nil : L10n.t("连接未就绪")
             return
         }
         let messages = firstWindowMessages
@@ -1439,7 +1612,7 @@ final class SessionViewModel: ObservableObject {
                     self?.dbg("session/follow ended by host")
                 self?.followEndedCount += 1
                 self?.refreshFollowProbe()
-                    self?.streamErrorText = "会话流已结束"
+                    self?.streamErrorText = L10n.t("会话流已结束")
                 },
                 onError: { [weak self] error in
                     self?.dbg("session/follow error: " + error.code + " " + error.message)
@@ -1510,9 +1683,16 @@ final class SessionViewModel: ObservableObject {
             startModelRefollowIfNeeded()
  // DEF-002：通知进详情时首帧目录加载可能早于链路恢复，恢复后补一次。
             retryModelCatalogIfNeeded(reason: "link-connected")
+ // AC-10：断线期间保留最后值；恢复瞬间补读速度与余额（silent resume 不重发快照）。
+            if !lastHeaderLinkConnected {
+                refreshHeaderMetrics(reason: "link-connected")
+            }
+            lastHeaderLinkConnected = true
         } else {
  // DD-05: 断开时停止兜底重读（重连后由上面的分支或 generation 变化重启）。
             stopModelRefollow()
+ // AC-10：断线期间速度与余额保留最后一次已知值，不在这里清空。
+            lastHeaderLinkConnected = false
         }
     }
 
@@ -1546,7 +1726,7 @@ final class SessionViewModel: ObservableObject {
         ) == .fail else { return }
         clearDeferredStreamOpen()
         isLoading = false
-        streamErrorText = "连接未就绪（已等待 " + String(Int(Self.deferredStreamOpenTimeout)) + " 秒）"
+        streamErrorText = L10n.f("连接未就绪（已等待 %lld 秒）", Int(Self.deferredStreamOpenTimeout))
         dbg("deferred open timed out; surfacing retry entry")
     }
 
@@ -2282,24 +2462,24 @@ final class SessionViewModel: ObservableObject {
                 guard let page = Self.sessionPage(from: value),
                       let event = page.records.compactMap(\.event).first(where: { $0.seq == seq }),
                       let data = event.data else {
-                    dbg("lazy-fetch: 小页不含目标事件 seq=\(seq)（maxMessages=\(maxMessages)）")
+                    dbg("lazy-fetch: small page has no target event seq=\(seq) (maxMessages=\(maxMessages))")
                     continue
                 }
  // 契约修订 v1.1 §7：窄页也受投影影响——若插件对窄页照常截断，
  // 返回的仍是截断内容（带 tr）。此时绝不能写回 journal（会把已取
  // 全文退回截断态），按「未拿到全文」处理（重试/降级）。
                 if data["tr"]?.arrayValue?.isEmpty == false {
-                    dbg("lazy-fetch: 窄页响应仍带 tr（插件未对窄页关闭截断），seq=\(seq)，maxMessages=\(maxMessages)")
+                    dbg("lazy-fetch: narrow page still carries tr (plugin did not disable truncation for narrow pages), seq=\(seq), maxMessages=\(maxMessages)")
                     continue
                 }
                 let update = journal.replaceEventData(seq: seq, data: data)
                 applyJournalUpdate(update)
                 lazyFullFetched.insert(seq)
                 rebuildNowForHistoryBatch()
-                dbg("lazy-fetch: seq=\(seq) 全文已加载（maxMessages=\(maxMessages)）")
+                dbg("lazy-fetch: seq=\(seq) full text loaded (maxMessages=\(maxMessages))")
                 return true
             } catch {
-                dbg("lazy-fetch failed seq=\(seq)（maxMessages=\(maxMessages)）: "
+                dbg("lazy-fetch failed seq=\(seq) (maxMessages=\(maxMessages)): "
                     + NetworkErrorInterpreter.message(for: error))
             }
         }
@@ -2889,7 +3069,7 @@ final class SessionViewModel: ObservableObject {
  // Foundation text ("The data couldn't be read…") names nothing.
                     let detail = FrameDecodeFailure.describe(error, frame: value)
                     self.dbg("frame decode failed: " + detail)
-                    self.streamErrorText = "帧解析失败: " + detail
+                    self.streamErrorText = L10n.f("帧解析失败: %@", detail)
                 }
                 self.drainFrameDecodeIfNeeded()
             }
@@ -2982,6 +3162,8 @@ final class SessionViewModel: ObservableObject {
                     || event.type.hasPrefix("agent/") {
                     scheduleSubagentRefreshFromActivity()
                 }
+ // AC-05：统计相关事件之后 ≥2 秒节流补读 `session/projections`。
+                noteHeaderStatsEvent(event.type)
             case .assistantStream(let frame):
                 #if DEBUG
                 let streamApplyStart = CACurrentMediaTime()
@@ -3011,6 +3193,11 @@ final class SessionViewModel: ObservableObject {
             scrollDbg("journal snapshotReplaced")
  // task-5: 新窗口是权威，按窗口重算「上一轮失败」派生。
             refreshLastTurnFailedFromWindow()
+ // AC-02/AC-04：follow 快照（或首屏缓存快照）已带 `sessionStats` 投影，先播种。
+            seedHeaderSpeedFromJournal()
+ // AC-10：每次快照落地（打开/重连/silent resume/静默推送重开）都重读一次账号，
+ // 断线期间保留旧值，恢复后自然覆盖。
+            refreshHeaderAccountBalance()
             pendingRebuild = true
             scheduleRebuild()
         case .eventsApplied:
@@ -3636,7 +3823,7 @@ final class SessionViewModel: ObservableObject {
  // v5.4 task-13: continuable subagents accept subagents/prompt;
  // one-shot / external children are read-only from the phone.
                 guard context.mode.isContinuable else {
-                    actionErrorText = context.readOnlyReason ?? "该子代理只读"
+                    actionErrorText = context.readOnlyReason ?? L10n.t("该子代理只读")
                     return false
                 }
                 _ = try await link.subagentsPrompt(
@@ -4012,7 +4199,7 @@ final class SessionViewModel: ObservableObject {
             defaultSelection: .init(provider: "deepseek-official", model: "deepseek-flash", reasoningEffort: "high"),
             routableProviders: ["deepseek-official"],
             groups: [
-                .init(id: "deepseek-account", name: "DeepSeek 账号", models: [
+                .init(id: "deepseek-account", name: L10n.t("DeepSeek 账号"), models: [
                     .init(id: "deepseek-v3", name: "deepseek-v3", description: nil, reasoning: .init(
                         efforts: [
                             .init(id: "medium", name: "medium", description: nil),

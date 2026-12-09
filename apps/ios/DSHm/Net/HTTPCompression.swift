@@ -32,10 +32,10 @@ enum HTTPCompression {
 
         var errorDescription: String? {
             switch self {
-            case .malformedHeader(let detail): return "gzip 头非法：\(detail)"
-            case .truncated: return "gzip 数据不完整"
-            case .decoderFailure(let status): return "gzip 解压失败（compression status \(status)）"
-            case .tooLarge: return "gzip 解压结果超过上限"
+            case .malformedHeader(let detail): return L10n.f("gzip 头非法：%@", String(describing: detail))
+            case .truncated: return L10n.t("gzip 数据不完整")
+            case .decoderFailure(let status): return L10n.f("gzip 解压失败（compression status %@）", String(describing: status))
+            case .tooLarge: return L10n.t("gzip 解压结果超过上限")
             }
         }
     }

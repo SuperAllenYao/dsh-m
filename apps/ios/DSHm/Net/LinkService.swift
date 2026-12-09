@@ -491,7 +491,7 @@ final class LinkService: ObservableObject {
  /// classification is ever exposed, spec §0.4).
     @discardableResult
     func pair(payload: PairingPayload, deviceName: String) async throws -> PairingCredentials {
-        pairStep = "校验配对载荷"
+        pairStep = L10n.t("校验配对载荷")
         defer { pairStep = nil }
 
         if payload.isSigned {
@@ -553,7 +553,7 @@ final class LinkService: ObservableObject {
             switch step {
             case .lanGroup(let lanAttempts):
                 let groupBudget = plan.lanProbeBudget ?? PairingDialPolicy.lanProbeTimeout
-                pairStep = "查找 Mac"
+                pairStep = L10n.t("查找 Mac")
                 let group = await probeLANGroup(lanAttempts, payload: payload, budget: groupBudget)
                 attemptSummaries.append(contentsOf: group.failures)
                 guard let pick = group.pick else { continue }
@@ -575,7 +575,7 @@ final class LinkService: ObservableObject {
                     attemptSummaries.append(Self.attemptSummary(origin: pick.origin, error: error))
                 }
             case .relay(let attempt):
-                pairStep = "连接 Mac"
+                pairStep = L10n.t("连接 Mac")
                 do {
                     return try await pairOn(
                         origin: attempt.url,
@@ -746,7 +746,7 @@ final class LinkService: ObservableObject {
  /// "LAN / relay / 直连 / 中继" wording (link type stays silent).
     private nonisolated static func attemptSummary(origin: URL, error: Error) -> String {
         let host = origin.host ?? origin.absoluteString
-        return host + "：" + NetworkErrorInterpreter.message(for: error)
+        return host + L10n.t("：") + NetworkErrorInterpreter.message(for: error)
     }
 
  /// Attempt timeout clamped to the remaining total pairing budget.
@@ -776,7 +776,7 @@ final class LinkService: ObservableObject {
  // Device identity: the plugin binds the credential to this P-256 key and
  // requires a signature for every /auth/challenge afterwards.
         let devicePubKey = DeviceIdentity.shared.publicKeyBase64URL
-        pairStep = "兑换设备凭据"
+        pairStep = L10n.t("兑换设备凭据")
         let redeemBody = JSONValue.object([
             "pairToken": .string(pairToken),
             "devicePubKey": .string(devicePubKey),
@@ -1619,7 +1619,7 @@ final class LinkService: ObservableObject {
             retryTask = nil
  // 1) 关旧 socket（流表保留，供 resume）；2) 改下一次 hello 的 caps；
  // 3) 标成 resume 保留 + silent 轮次（phase 不闪断、generation 不 bump）。
-            channel.disconnect(reason: "projV1 开关变更重挂")
+            channel.disconnect(reason: "projV1 toggle remount")
             channel.applyWantsProjV1ForRemount(target)
             p1Resume.retainAfterSocketLoss()
             p1SilentResume = true
@@ -3371,7 +3371,7 @@ final class LinkService: ObservableObject {
                 noteRoundProgress("p1:connected")
                 return .connected(bumpGeneration: plan.bumpGeneration)
             } catch let failure as P1Failure {
-                let reason = failure.userMessage
+                let reason = NetworkErrorInterpreter.message(for: failure)
                 if failure.shouldFallbackLegacy { return .useLegacy(reason) }
                 switch failure.action {
                 case .retryWithECDSATicket:
@@ -3448,7 +3448,7 @@ final class LinkService: ObservableObject {
                     return .failed(reason)
                 }
             } catch let protocolError as P1ProtocolError {
-                return .failed(protocolError.localizedDescription)
+                return .failed(NetworkErrorInterpreter.message(for: protocolError))
             } catch {
                 let reason = NetworkErrorInterpreter.message(for: error)
  // DEF-025：升级阶段（首帧之前）的 401/403/503 表示「对端说不出 dsh-m/2」
@@ -3683,16 +3683,16 @@ final class LinkService: ObservableObject {
             p1SilentResume = false
             p1LostAt = nil
             if P1ResumePolicy.surfacesErrorBanner(disposition) {
-                lastErrorText = failure.userMessage
+                lastErrorText = NetworkErrorInterpreter.message(for: failure)
             }
             ConnectionMetrics.markFallbackLegacy()
-            failReady(LinkError.transport(L10n.f("连接中断: %@", failure.userMessage)))
+            failReady(LinkError.transport(L10n.f("连接中断: %@", NetworkErrorInterpreter.message(for: failure))))
             p1Resume.discard()
             teardownTransport()
  // 已按完整重连语义重新排程，不再叠加补轮（DD-14）。
             needsFollowUpRound = false
             if !Task.isCancelled {
-                _ = rotateOriginIfPossible(reason: failure.userMessage)
+                _ = rotateOriginIfPossible(reason: NetworkErrorInterpreter.message(for: failure))
                 scheduleReconnect()
             }
             return
@@ -4743,7 +4743,7 @@ extension LinkService {
         if lower.contains("已取消") || lower.contains("cancelled") {
             return .cancelled
         }
-        if lower.contains("http 5") || lower.contains("网关") {
+        if lower.contains("http 5") || lower.contains("网关") || lower.contains("gateway") {
             return .gatewayRejected
         }
         return .unreachable
@@ -4755,7 +4755,7 @@ extension LinkService {
  /// link-perf L1：驱动 fast-retry 的下限分档与 409 保守升级。
     nonisolated static func isMuxConflictRejection(_ message: String) -> Bool {
         let lower = message.lowercased()
-        return lower.contains("409") || lower.contains("冲突")
+        return lower.contains("409") || lower.contains("冲突") || lower.contains("conflict")
     }
 
  /// One-line user-facing reason after a failed round — the UI must never show
