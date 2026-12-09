@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 import QuartzCore
 
@@ -28,7 +27,11 @@ import QuartzCore
 @MainActor
 final class ScrollHitchProbe {
     static let isEnabled: Bool = {
+#if DEBUG
         ProcessInfo.processInfo.environment["DSHM_HITCHDBG"] == "1"
+#else
+        false
+#endif
     }()
 
     static let shared: ScrollHitchProbe? = isEnabled ? ScrollHitchProbe() : nil
@@ -226,4 +229,3 @@ final class ScrollHitchProbe {
         }
     }
 }
-#endif

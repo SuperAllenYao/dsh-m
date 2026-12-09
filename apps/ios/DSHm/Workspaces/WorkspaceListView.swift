@@ -39,6 +39,12 @@ struct WorkspaceListView: View {
                 .padding(.horizontal, Theme.Spacing.pageInset)
                 .padding(.top, Theme.Spacing.xs)
 
+            if app.isDemoMode {
+                demoBanner
+                    .padding(.horizontal, Theme.Spacing.pageInset)
+                    .padding(.bottom, Theme.Spacing.s)
+            }
+
             if viewModel.loadedFromCache && (viewModel.showCacheRefreshBanner || viewModel.cacheIsStale) {
                 cacheStatusBanner
                     .padding(.horizontal, Theme.Spacing.pageInset)
@@ -440,6 +446,41 @@ struct WorkspaceListView: View {
     }
 
     // MARK: - Header
+
+    /// App Review Demo 横幅：明确标注「不是真实已配对 Mac」，并提供退出入口。
+    private var demoBanner: some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.xs) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.Palette.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.t("Demo 模式"))
+                    .font(Theme.Typography.captionMedium)
+                    .foregroundStyle(Theme.Palette.textPrimary)
+                Text(L10n.t("示例数据 · 不连接 Mac，也不发送网络请求"))
+                    .font(Theme.Typography.label)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Theme.Spacing.xs)
+            Button {
+                app.exitDemoMode()
+            } label: {
+                Text(L10n.t("退出 Demo"))
+                    .font(Theme.Typography.captionMedium)
+                    .foregroundStyle(Theme.Palette.accent)
+            }
+            .accessibilityIdentifier("demo.exit")
+        }
+        .padding(Theme.Spacing.s)
+        .background(Theme.Palette.accentSoft, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(Theme.Palette.accentBorder, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("demo.banner")
+    }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {

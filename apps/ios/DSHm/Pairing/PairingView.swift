@@ -33,7 +33,7 @@ struct PairingView: View {
 
  /// 多 Mac（AC-14）：已有档案时本页以 sheet 呈现（RootView）——显示「取消」、不显示品牌标、状态行只讲本面板的事；
  /// 没有档案时是首次配对整页（#first-run），没有取消。
-    private var isSheet: Bool { !app.macController.profiles.isEmpty }
+    private var isSheet: Bool { !app.macController.profiles.isEmpty && !app.isDemoMode }
 
     var body: some View {
         ScrollView {
@@ -100,6 +100,27 @@ struct PairingView: View {
                     .accessibilityIdentifier("pair-code-entry")
 
                     relayRow
+
+                    // App Review Demo：没有 Mac 也能浏览核心界面。只在首启配对页
+                    //（没有真实档案）出现；不写凭据、不发网络请求。
+                    if !isSheet {
+                        Button {
+                            app.enterDemoMode()
+                        } label: {
+                            HStack(spacing: Theme.Spacing.xxs) {
+                                Image(systemName: "play.circle")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(L10n.t("体验 Demo"))
+                            }
+                        }
+                        .buttonStyle(OutlineButtonStyle(tint: Theme.Palette.textSecondary, border: Theme.Palette.border))
+                        .accessibilityIdentifier("demo.enter")
+
+                        Text(L10n.t("用示例数据浏览核心界面，不需要 Mac。"))
+                            .font(Theme.Typography.label)
+                            .foregroundStyle(Theme.Palette.textTertiary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
 
                 advancedSection

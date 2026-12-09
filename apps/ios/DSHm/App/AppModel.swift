@@ -135,6 +135,8 @@ final class AppModel: ObservableObject {
     }
 
     @Published var route: Route
+    /// App Review Demo（Release 可见）：示例数据 + 本地假通道，全程不联网、不写凭据。
+    @Published private(set) var isDemoMode = false
     @Published var toast: String?
  /// v5.4 task-13: non-nil while a subagent detail was opened from its parent
  /// session, so the back button returns to the parent instead of the list.
@@ -1224,4 +1226,47 @@ final class AppModel: ObservableObject {
         poll()
     }
     #endif
+
+    // MARK: - App Review Demo（Release 可见）
+
+    /// 首启配对页的「体验 Demo」：载入静态样例工作区/会话，并接一条进程内假 P1
+    /// 通道。假档案只进 `MacProfileController` 内存镜像，不写 Keychain；通道由
+    /// `DemoFakeSocket` 应答 session/list、workspace/follow、session/follow、session/page，
+    /// 不会产生任何网络请求。仅在尚无真实档案时可用。
+    func enterDemoMode() {
+        guard !isDemoMode, macController.profiles.isEmpty else { return }
+        let profile = DemoFixtures.profile
+        isDemoMode = true
+        macController.enterDemoMode(profile: profile)
+        route = .workspaces
+        Task { [weak self] in
+            guard let self else { return }
+            let socket = DemoFakeSocket()
+            let channel = P1Channel(
+                socketFactory: { socket },
+                helloTimeout: 2,
+                inboundDecoding: .inline,
+                wantsProjV1: true
+            )
+            do {
+                _ = try await channel.connect(auth: P1Auth(ticket: "demo"))
+            } catch {
+                self.exitDemoMode()
+                return
+            }
+            guard self.isDemoMode else { return }
+            self.link.adoptDemoChannel(profile: profile, channel: channel)
+        }
+    }
+
+    /// 退出 Demo：拆掉假通道、清掉内存档案镜像，回到真实配对页。真实档案 / 凭据
+    /// 全程未被写入或修改，因此这里不需要恢复操作。
+    func exitDemoMode() {
+        guard isDemoMode else { return }
+        isDemoMode = false
+        link.unbind()
+        macController.exitDemoMode()
+        subagentRoute = nil
+        route = .pairing
+    }
 }
