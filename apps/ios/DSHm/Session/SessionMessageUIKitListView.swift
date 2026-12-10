@@ -1595,6 +1595,12 @@ private struct MessageTableRepresentable: UIViewRepresentable {
             } else {
                 let hosting = UIHostingController(rootView: content)
                 hosting.view.backgroundColor = .clear
+                // DEF-028：行内容嵌在 cell 里，不应继承窗口安全区。默认 `.all` 会把
+                // 窗口底部安全区（home indicator 34pt）灌进 SwiftUI：同一份内容在
+                // 「宿主挂窗口」与「离屏测量」两种状态下的 sizeThatFits 相差 ±34pt，
+                // 行高按离屏值定、内容按挂窗口值排版时，内容居中溢出 → 首行上半被裁。
+                // 关掉安全区透传后两种测量口径一致（证据见 fixes/DEF-028/rootcause.md）。
+                hosting.safeAreaRegions = []
                 hosting.view.translatesAutoresizingMaskIntoConstraints = true
                 hosting.view.frame = CGRect(x: 0, y: 0, width: width, height: 1)
                 host = RowHost(id: item.id, signature: signature, width: width,
@@ -2599,35 +2605,15 @@ private struct MessageTableRepresentable: UIViewRepresentable {
             }
         }
 
- /// 非用户交互的行高变化：合并重测 + 底部可见行锚点，不做入口行固定。
-        /// DEF-028：交互结束后用宿主的**理想高度**核对可见行，发现行高过期就修正并重取。
-        /// 为什么需要：流式内容变高时，原地更新不会重问行高；内容高度上报走的是「被分配
-        /// 高度」（宿主没变就不报），因此矮行可能长期存在，内容被裁。这里在滚动稳定点
-        /// 用 sizeThatFits（可见行、有限个数）核对真值，把过期行高拉回。
-        private func verifyVisibleRowHeights() {
-            guard let tableView, let dataSource, !heightAnimationActive else { return }
-            if tableView.isTracking || tableView.isDecelerating {
-                pendingHeightRefreshAfterScroll = true
-                return
-            }
-            let width = max(1, tableView.bounds.width)
-            guard width > 1 else { return }
-            var needsRefresh = false
-            for indexPath in tableView.indexPathsForVisibleRows ?? [] {
-                guard let id = dataSource.itemIdentifier(for: indexPath),
-                      let item = item(for: id) else { continue }
-                let host = rowHost(for: item, isNewest: isNewest(item), reason: "verify")
-                let ideal = max(1, ceil(host.hosting.sizeThatFits(
-                    in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-                ).height))
-                if abs(ideal - host.height) > 0.5 {
-                    host.height = ideal
-                    rowHeightEstimates[id] = RowHeightEstimate(signature: host.signature, height: ideal)
-                }
-                let rowHeight = tableView.rectForRow(at: indexPath).height
-                if abs(ideal - rowHeight) > 1 { needsRefresh = true }
-            }
-            if needsRefresh { refreshHeightsLegacy() }
+ /// DEF-028：滚动结束后补做交互期间积压的行高刷新。
+        /// 旧实现（修复 B）在这里用 `sizeThatFits` 核对可见行，但宿主已挂在窗口上时该测量
+        /// 会带上窗口底部安全区（实测恒定 +34pt：`cellH 228 / hostH 262`），修正行高反而制造
+        /// 偏差，已整体回退（见 `fixes/DEF-028/rootcause.md` §4/§5）；待办刷新只走
+        /// `refreshHeightsLegacy`（宿主高度真值由 `rowHost` 的离屏测量给出）。
+        private func consumePendingHeightRefreshAfterScroll() {
+            guard pendingHeightRefreshAfterScroll else { return }
+            pendingHeightRefreshAfterScroll = false
+            refreshHeightsLegacy()
         }
 
         private func scheduleLegacyHeightRefresh() {
@@ -2680,6 +2666,9 @@ private struct MessageTableRepresentable: UIViewRepresentable {
             isAdjustingOffset = false
             freezeAnchorFromCurrentViewport(tableView)
             updateSharedFacts()
+            #if DEBUG
+            probeVisibleRowHeightTruth(tableView, phase: "afterRefresh")
+            #endif
         }
 
  // MARK: - DD-01 / DD-02 / DD-09：输入去重、滚动门闸、冻结尾部快照
@@ -3369,6 +3358,45 @@ private struct MessageTableRepresentable: UIViewRepresentable {
                 try? (line + "\n").write(to: url, atomically: true, encoding: .utf8)
             }
         }
+
+        /// DEF-028 取证：宿主高度真值。把宿主**临时脱离窗口**再用 `sizeThatFits` 量内容理想高度
+        /// （挂在窗口上时该测量会带窗口 safe area，实测 +34pt），与行高 / 宿主高度 / 细胞高度对照。
+        /// 仅 `DSHM_UIL_DUMP=1` + `DSHM_UIL_TRUTH=1` 时执行；不改任何布局状态（量完按原高度挂回）。
+        private func probeVisibleRowHeightTruth(_ tableView: UITableView, phase: String) {
+            guard ProcessInfo.processInfo.environment["DSHM_UIL_TRUTH"] == "1",
+                  let dataSource else { return }
+            let width = max(1, tableView.bounds.width)
+            for indexPath in tableView.indexPathsForVisibleRows ?? [] {
+                guard let id = dataSource.itemIdentifier(for: indexPath),
+                      let host = rowHosts[id] else { continue }
+                guard let view = host.hosting.view else { continue }
+                let wasAttached = view.superview != nil
+                let assigned = Double(view.bounds.height)
+                let safeBottom = Double(view.safeAreaInsets.bottom)
+                if wasAttached { view.removeFromSuperview() }
+                let ideal = Double(max(1, ceil(host.hosting.sizeThatFits(
+                    in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+                ).height)))
+                if wasAttached, let cell = host.attachedCell {
+                    view.frame = CGRect(x: 0, y: 0, width: width, height: host.height)
+                    cell.contentView.addSubview(view)
+                }
+                let idealAttached = wasAttached
+                    ? Double(max(1, ceil(host.hosting.sizeThatFits(
+                        in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+                    ).height)))
+                    : -1
+                probeHeightEvent("truth", [
+                    "phase": phase, "row": id, "serial": host.serial,
+                    "hostH": Double(host.height),
+                    "rowH": Double(tableView.rectForRow(at: indexPath).height),
+                    "assignedH": assigned, "idealDetached": ideal, "idealAttached": idealAttached,
+                    "cellH": Double(host.attachedCell?.bounds.height ?? -1),
+                    "safeBottom": safeBottom, "attached": wasAttached ? 1 : 0,
+                    "sig": String(host.signature.prefix(32)),
+                ])
+            }
+        }
         #endif
 
         /// DEF-028：登记待落地的底部让位（由 layoutSubviews 的 onLayoutPass 真正写入）。
@@ -3894,9 +3922,11 @@ private struct MessageTableRepresentable: UIViewRepresentable {
             parent.shared.isDragging = false
  // DD-02/DD-05: 不再惯性滚动 → 交互结束（惯性滚动由 didEndDecelerating 收尾）。
             endScrollInteraction()
-            // DEF-028：同上（无惯性分支）。
-            pendingHeightRefreshAfterScroll = false
-            verifyVisibleRowHeights()
+            // DEF-028：无惯性分支——先取证（滚动结束前），再补做交互期间积压的行高刷新。
+            #if DEBUG
+            if let tableView { probeVisibleRowHeightTruth(tableView, phase: "scrollEnd-noDecel") }
+            #endif
+            consumePendingHeightRefreshAfterScroll()
             if let tableView = scrollView as? UILAnchoredTableView {
                 userIsScrolling = false
                 settleAfterGesture(tableView)
@@ -3906,9 +3936,11 @@ private struct MessageTableRepresentable: UIViewRepresentable {
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
  // DD-02/DD-05: 惯性滚动结束 → 交互结束。
             endScrollInteraction()
-            // DEF-028：交互结束后核对可见行行高（用理想高度），再补做积压的刷新。
-            pendingHeightRefreshAfterScroll = false
-            verifyVisibleRowHeights()
+            // DEF-028：交互结束后补做积压的行高刷新（B 版 sizeThatFits 核对因安全区偏差已回退）。
+            #if DEBUG
+            if let tableView { probeVisibleRowHeightTruth(tableView, phase: "scrollEnd-decel") }
+            #endif
+            consumePendingHeightRefreshAfterScroll()
             userIsScrolling = false
             parent.shared.isDragging = false
             feedProbePhase("idle")

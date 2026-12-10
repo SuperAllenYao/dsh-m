@@ -117,7 +117,7 @@ enum MarkdownInline {
  /// 的圆角 / 描边 / 内边距。这里用 thin space（U+2009）在代码前后各补约 2.7pt 近似
  /// 桌面端左右 5px padding，底色随 run 一起铺开；8px 圆角与 0.5px 描边无法在 Text
  /// run 上表达，故放弃（要真圆角需自绘 inline flow layout，成本高、暂不做）。
-    /// DEF-029：CommonMark 的强调 flanking 规则导致「闭合 ** 前是标点、后面紧跟中文/字母」时
+    /// DEF-030：CommonMark 的强调 flanking 规则导致「闭合 ** 前是标点、后面紧跟中文/字母」时
     /// 不解析粗体（真机实测：`…（build 25）**已覆盖…` 原样露出 **，而 DSH 桌面渲染为粗体）。
     /// 预处理：在这类闭合 `**` 前插入零宽空格（U+200B，非空白字符），让闭合标记成为
     /// right-flanking 从而被正常解析；零宽字符不可见，也不改变语义。
