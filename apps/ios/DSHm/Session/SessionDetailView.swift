@@ -97,6 +97,13 @@ struct SessionDetailView: View {
  /// 强制回底请求序号：发送消息 / 答完问答时 +1，UIKit 列表据此钉住 offset 0
  /// （读历史时冻结尾部内容，发送后必须立刻看到自己刚发的消息）。
     @State private var scrollToBottomToken = 0
+ /// 底部面板高度（DD-01 / DD-05）：面板 `onGeometryChange` 回写，作为表视图
+ /// `contentInset.bottom` 与 `verticalScrollIndicatorInsets.bottom`；
+ /// 0 = 首帧尚未布局，面板首次布局后立即写入一次。
+    @State private var dockHeight: CGFloat = 0
+ /// 键盘可见性（DD-04）：只用来把面板底部安全区底带归零（键盘态贴合键盘上沿），
+ /// 不改任何布局让位 —— 上下移动仍由 SwiftUI 默认键盘让位负责。
+    @State private var keyboardVisible = false
  /// v0.2.7：过程组显示态覆盖（key = `FlowRowGroup.id`，已用首 step 作稳定 id）。
  /// 默认态由「是否正在跑」推导：运行中.window（固定高度窗口）/ 已结束.collapsed（一行）；
  /// 用户点击写入覆盖；这一轮结束自动清掉运行期覆盖（→ 自动折叠）。
@@ -464,36 +471,54 @@ struct SessionDetailView: View {
 
  // MARK: - v0.2.0 bottom interaction overlay
 
- /// The normal session screen. It keeps the composer in place even while an
- /// interaction is pending; the panel covers it from above (overlay), so the
- /// conversation never jumps when an approval arrives.
+ /// The normal session screen. The message column is painted **to the physical
+ /// screen bottom** and the bottom dock floats on top of it as a material panel
+ /// (DD-01 / DD-02 / DD-03): the list never shrinks for the panel — the panel
+ /// height is written back as the list's bottom content inset instead, so content
+ /// really flows underneath the material and blurs through it.
+ ///
+ /// The composer stays in place even while an interaction is pending; the
+ /// approval/question panel covers it from above (overlay), so the conversation
+ /// never jumps when an approval arrives.
     private var sessionContent: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(Theme.Palette.border).frame(height: 1)
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                header
+                Rectangle().fill(Theme.Palette.border).frame(height: 1)
  // 真机闪回修复：不再插入「显示本地缓存，正在同步…」横幅。
  // 横幅随快照到达而移除，会让列表高度突变 → 内容上跳/回落 + 一帧整页闪烁；
  // 热缓存每次打开必现。首屏缓存本来就是无感加速，不需要这条提示。
-            messageList
-            if let note = answeredQuestionNote {
-                answeredQuestionRow(note)
+                messageList
             }
-            SessionStatusStrip(
-                permissionsValue: viewModel.permissionsValue,
-                contextPressure: viewModel.contextPressure,
-                modelTrigger: viewModel.modelTriggerState,
-                backgroundCount: stripBackgroundCount,
-                backgroundRunning: stripBackgroundRunning,
-                onPermissionTap: {
-                    present(.permission)
- // M5: the preset catalog is a lazy read; a failed load keeps
- // the sheet's retry affordance.
-                    Task { await viewModel.loadPermissionCatalogIfNeeded() }
-                },
-                onModelTap: modelEntryPoint,
-                onBackgroundTap: backgroundEntryPoint
-            )
-            composer
+ // 内容列铺到屏幕底边（只忽略容器安全区，不忽略键盘区域）：被面板盖住的那截
+ // 也真实绘制，材质后面能透出消息内容（AC-01）。
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.container, edges: .bottom)
+
+ // 底部毛玻璃面板（DD-01/DD-02）：浮在内容列之上，高度回写作为列表底部内边距。
+            BottomDockPanel(
+                isKeyboardVisible: keyboardVisible,
+                onHeightChange: { height in
+                    if dockHeight != height { dockHeight = height }
+                }
+            ) {
+                VStack(spacing: 0) {
+                    if let note = answeredQuestionNote {
+                        answeredQuestionRow(note)
+                            .padding(.top, Theme.Spacing.xs)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    }
+                    composer
+                }
+            }
+        }
+ // DD-04：键盘可见性只读来源（通知），只用来把面板底部安全区底带归零；
+ // 面板/输入区的上下移动仍走 SwiftUI 默认键盘让位，不叠加第二套让位逻辑。
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            if !keyboardVisible { keyboardVisible = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if keyboardVisible { keyboardVisible = false }
         }
     }
 
@@ -555,6 +580,20 @@ struct SessionDetailView: View {
             queued: viewModel.queuedPrompts,
             isReadOnly: viewModel.isReadOnlySubagent,
             readOnlyReason: viewModel.subagentReadOnlyReason,
+ // v6：入口行四项随面板并入输入区，顺序 = 排队/只读条 → 入口行 → 输入行（DD-09）。
+            permissionsValue: viewModel.permissionsValue,
+            contextPressure: viewModel.contextPressure,
+            modelTrigger: viewModel.modelTriggerState,
+            backgroundCount: stripBackgroundCount,
+            backgroundRunning: stripBackgroundRunning,
+            onPermissionTap: {
+                present(.permission)
+ // M5: the preset catalog is a lazy read; a failed load keeps
+ // the sheet's retry affordance.
+                Task { await viewModel.loadPermissionCatalogIfNeeded() }
+            },
+            onModelTap: modelEntryPoint,
+            onBackgroundTap: backgroundEntryPoint,
             onSend: {
                 viewModel.submitDraft()
  // 发送后强制回到底部：读历史时也立即看到自己刚发的消息（§6.2 回归点）。
@@ -1094,6 +1133,10 @@ struct SessionDetailView: View {
                     isRunning: isRunningForMessageItems,
                     historyBatchToken: viewModel.historyBatchToken,
                     scrollToBottomToken: scrollToBottomToken,
+ // DD-01/DD-05：面板高度作为列表底部让位（contentInset.bottom + 滚动条内边距）；
+ // 面板高度变化时列表按「贴底则补偿、读历史则保持锚点」处理。
+ // DEF-028：再留 16pt 间距，滚到最底部时最后一条内容不贴住面板上缘。
+                    bottomInset: dockHeight + Theme.Size.dockContentGap,
  // 回填中 = 进度条真值 **或** VM 的补历史状态（进度条有 120/300ms
  // reveal 延迟，仅看 `historyFillProgress` 会让补齐最早一段拿到 false，
  // 从而在回填期做逐行精确高度测量 = 主线程空档。两者取或，覆盖全程。）
@@ -1397,9 +1440,10 @@ struct SessionDetailView: View {
 
  // MARK: - v5.5 status-strip entry points
 
- /// v5.5 §14.3/§14.6: tapping the icon-only subagent cell opens the half-sheet.
+ /// v5.5 §14.3/§14.6: tapping the icon-only background entry opens the half-sheet.
+ /// v6 / AC-05：入口常显（计数 0 只显示图标、不显示数字），因此这里不再按计数隐藏；
+ /// 计数为 0 时点开是空态面板（TC-17）。
     private var backgroundEntryPoint: (() -> Void)? {
-        guard stripSubagentCount > 0 || !jobModel.jobs.isEmpty else { return nil }
         let initial: BackgroundTasksTab = stripSubagentCount > 0 ? .subagents : .jobs
         return { present(.backgroundTasks(initialTab: initial)) }
     }

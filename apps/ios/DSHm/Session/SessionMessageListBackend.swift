@@ -47,6 +47,10 @@ struct SessionMessageListView: View {
     let isRunning: Bool
     let historyBatchToken: Int
     let scrollToBottomToken: Int
+ /// 底部让位（DD-01）：底部毛玻璃面板的高度。UIKit 后端写进
+ /// `contentInset.bottom` + `verticalScrollIndicatorInsets.bottom`；
+ /// SwiftUI 回退后端用等价底部占位。
+    let bottomInset: CGFloat
     var isFillingHistory: Bool = false
     var processGroupModes: [String: ProcessGroupMode] = [:]
     var processGroupWindowHeight: CGFloat = 300
@@ -72,6 +76,7 @@ struct SessionMessageListView: View {
          isRunning: Bool,
          historyBatchToken: Int,
          scrollToBottomToken: Int,
+         bottomInset: CGFloat = 0,
          isFillingHistory: Bool = false,
          processGroupModes: [String: ProcessGroupMode] = [:],
          processGroupWindowHeight: CGFloat = 300,
@@ -94,6 +99,7 @@ struct SessionMessageListView: View {
         self.isRunning = isRunning
         self.historyBatchToken = historyBatchToken
         self.scrollToBottomToken = scrollToBottomToken
+        self.bottomInset = bottomInset
         self.isFillingHistory = isFillingHistory
         self.processGroupModes = processGroupModes
         self.processGroupWindowHeight = processGroupWindowHeight
@@ -122,6 +128,7 @@ struct SessionMessageListView: View {
                     isRunning: isRunning,
                     historyBatchToken: historyBatchToken,
                     scrollToBottomToken: scrollToBottomToken,
+                    bottomInset: bottomInset,
                     isFillingHistory: isFillingHistory,
                     processGroupModes: processGroupModes,
                     processGroupWindowHeight: processGroupWindowHeight,
@@ -147,6 +154,7 @@ struct SessionMessageListView: View {
                     isRunning: isRunning,
                     historyBatchToken: historyBatchToken,
                     scrollToBottomToken: scrollToBottomToken,
+                    bottomInset: bottomInset,
                     isFillingHistory: isFillingHistory,
                     processGroupModes: processGroupModes,
                     processGroupWindowHeight: processGroupWindowHeight,

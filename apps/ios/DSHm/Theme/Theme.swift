@@ -133,6 +133,9 @@ enum Theme {
         static let lg: CGFloat = 14   // r-md (cards, inputs)
         static let sm: CGFloat = 10   // r-sm (chips, inner blocks)
         static let pill: CGFloat = 999
+        /// 会话详情底部面板上缘圆角（DD-02 / DD-18）：只圆上缘，底边贴屏幕底。
+        /// 用途唯一 —— `BottomDockPanel`；其余圆角仍在 20/14/10 族内。
+        static let dock: CGFloat = 24
         /// 行内代码 chip 圆角（桌面 --dsw-radius-sm = 8px；v7 task-6 desktop parity）
         static let inlineCode: CGFloat = 8
         /// 围栏代码块圆角（桌面 --dsw-radius-lg = 16px；v7 task-6 desktop parity）
@@ -176,6 +179,15 @@ enum Theme {
         static let control: CGFloat = 44
         /// Fixed height of the grid status strip above the composer (v5.5 §14.6).
         static let statusStrip: CGFloat = 40
+        /// 会话详情滚动内容底端与底部毛玻璃面板之间的留白（DEF-028：用户 2026-12-10 要求
+        /// 「底部内容跟毛玻璃保留约 15px 间距」；取间距阶上最接近的 16）。
+        static let dockContentGap: CGFloat = 16
+        /// 底部面板入口行控件高度（DD-06 / DD-18）：权限圆 / 模型胶囊 / 后台胶囊。
+        /// 三者同高同一水平线（AC-17），且都落在全圆角族（圆角 = 高度 / 2）。
+        static let dockEntry: CGFloat = 28
+        /// 底部面板入口的最小命中区（DD-06 / DD-18）：视觉仍是 28，
+        /// 用垂直内边距 + `contentShape` 把可点高度扩到 44。
+        static let dockTapTarget: CGFloat = 44
     }
 
     // MARK: - Type ramp (baseline §1: body 14/1.5, title 26/700, card 15/650, min 13)
@@ -197,6 +209,9 @@ enum Theme {
         static let caption = Font.system(size: 13, weight: .regular)
         static let captionMedium = Font.system(size: 13, weight: .medium)
         static let label = Font.system(size: 12, weight: .medium)
+        /// 模型入口的推理强度徽标（DD-18）：10pt / 600，既有 typo 体系之外的最小字号，
+        /// 只用于底部模型胶囊里的强度徽标，不扩散到其它文案。
+        static let effortBadge = Font.system(size: 10, weight: .semibold)
         /// Mono is used for commands / code / diffs only.
         static let mono = Font.system(size: 12, weight: .regular, design: .monospaced)
         static let monoSmall = Font.system(size: 11, weight: .regular, design: .monospaced)

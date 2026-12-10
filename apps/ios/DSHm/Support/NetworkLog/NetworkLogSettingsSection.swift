@@ -1,19 +1,17 @@
 import SwiftUI
 
-/// Settings page section for the always-on network log (design v1, screen ①).
+/// Settings page row for the always-on network log (design v1 state machine, AC-09 / AC-10 row spec).
 ///
-/// Layout: `SectionLabel("网络日志")` + one card row + caption; the red error hint
-/// sits below the caption. Copy and state machine follow the confirmed design and
-/// DD-09 exactly:
-/// - idle: row tappable, title "导出网络日志", sub "最近 72 小时的连接与重连记录"
-/// - empty: row greyed out, sub "暂无网络日志记录", no chevron, tap does nothing
-/// - generating: in-row spinner + "正在生成…", sub "正在打包最近 72 小时的记录",
-///   repeated taps ignored
-/// - sharing: archive built → system share sheet; cancel/finish discards the file
-///   and returns to idle
-/// - error: "生成失败，请重试。" below the row; row tappable again
+/// 本组件只渲染「数据与诊断」卡片里的**一行**（卡片、分隔线与脚注由 `SettingsView` 统一排版，
+/// 行规范见 `SettingsRow`）：标签「导出网络日志」，右侧「最近 72 小时」+ chevron。
+/// 状态机与 v1 设计一致：
+/// - idle: 行可点，值「最近 72 小时」，右侧 chevron
+/// - empty: 行灰掉，值「暂无网络日志记录」，无 chevron，点击无效
+/// - generating: 行内 spinner + 值「正在生成…」，重复点击忽略
+/// - sharing: 归档生成完毕 → 系统分享面板；取消 / 完成后丢弃文件回到 idle
+/// - error: 值「生成失败，请重试。」（红色），行可再点
 ///
-/// Only this row talks to `NetworkLog`; the settings page stays unchanged otherwise.
+/// 只有这一行与 `NetworkLog` 交互；`settings-netlog-export` 标识保持在行上（既有用例锚点）。
 struct NetworkLogSettingsSection: View {
     private enum ExportState: Equatable {
         case idle
@@ -28,20 +26,18 @@ struct NetworkLogSettingsSection: View {
     @State private var isSharing = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            SectionLabel(text: "网络日志")
-            exportCard
-            Text("仅本机保存，72 小时后自动清理；不含会话内容，不上传。")
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Palette.textTertiary)
-                .accessibilityIdentifier("settings-netlog-caption")
-            if state == .error {
-                Text("生成失败，请重试。")
-                    .font(Theme.Typography.label)
-                    .foregroundStyle(Theme.Palette.danger)
-                    .accessibilityIdentifier("settings-netlog-error")
-            }
-        }
+        SettingsRow(
+            label: "导出网络日志",
+            value: valueText,
+            muted: state == .empty,
+            danger: state == .error,
+            chevron: state == .idle || state == .error,
+            busy: state == .generating,
+            onTap: startExport
+        )
+        .disabled(state == .empty || state == .generating)
+        .opacity(state == .empty ? 0.45 : 1)
+        .accessibilityIdentifier("settings-netlog-export")
         .task { await refreshAvailability() }
         .sheet(isPresented: $isSharing, onDismiss: finishSharing) {
             if let shareURL {
@@ -56,82 +52,17 @@ struct NetworkLogSettingsSection: View {
         }
     }
 
-    // MARK: - Row
-
-    private var exportCard: some View {
-        Button(action: startExport) {
-            HStack(spacing: Theme.Spacing.s) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.accent)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Theme.Palette.accentSoft,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.inlineCode, style: .continuous)
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(Theme.Typography.headline)
-                        .foregroundStyle(Theme.Palette.textPrimary)
-                        .accessibilityIdentifier("settings-netlog-title")
-                    Text(subtitle)
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Palette.textSecondary)
-                        .accessibilityIdentifier("settings-netlog-subtitle")
-                }
-
-                Spacer(minLength: 0)
-                tail
-            }
-            .padding(.vertical, 13)
-            .padding(.horizontal, Theme.Spacing.s)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(NetworkLogRowButtonStyle())
-        .disabled(state == .empty || state == .generating)
-        .opacity(state == .empty ? 0.45 : 1)
-        .background(
-            Theme.Palette.surface,
-            in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-                .strokeBorder(Theme.Palette.border, lineWidth: 1)
-        )
-        .accessibilityIdentifier("settings-netlog-export")
-    }
-
-    @ViewBuilder
-    private var tail: some View {
-        switch state {
-        case .empty:
-            EmptyView()
-        case .generating:
-            ProgressView()
-                .progressViewStyle(.circular)
-                .tint(Theme.Palette.accent)
-                .scaleEffect(0.8)
-                .accessibilityIdentifier("settings-netlog-progress")
-        default:
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.Palette.textTertiary)
-        }
-    }
-
-    private var title: String {
-        state == .generating ? L10n.t("正在生成…") : L10n.t("导出网络日志")
-    }
-
-    private var subtitle: String {
+    /// 行值：随导出状态机的状态切换（文案与 v1 设计一致）。
+    private var valueText: String {
         switch state {
         case .empty:
             return L10n.t("暂无网络日志记录")
         case .generating:
-            return L10n.t("正在打包最近 72 小时的记录")
-        default:
-            return L10n.t("最近 72 小时的连接与重连记录")
+            return L10n.t("正在生成…")
+        case .error:
+            return L10n.t("生成失败，请重试。")
+        case .idle, .sharing:
+            return L10n.t("最近 72 小时")
         }
     }
 
@@ -175,16 +106,5 @@ struct NetworkLogSettingsSection: View {
         }.value
         let next: ExportState = hasEvents ? .idle : .empty
         if state != next { state = next }
-    }
-}
-
-/// Row press feedback: a subtle raised surface behind the label, clipped to the card.
-private struct NetworkLogRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                configuration.isPressed ? Theme.Palette.surfaceRaised : Color.clear,
-                in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-            )
     }
 }
