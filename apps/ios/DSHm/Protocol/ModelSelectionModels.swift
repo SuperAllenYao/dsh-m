@@ -136,8 +136,18 @@ struct ModelCatalog: Decodable, Equatable, Sendable {
 // MARK: - Presentation helpers
 
 /// What the status-strip model entry shows.
+///
+/// DD-07（v6 底部面板）：模型名与推理强度拆成结构化字段，视图不再按「 · 」切字符串
+/// （模型名本身可能含分隔符）。`text` 保留为**无障碍值与加载/占位文案**，避免读屏串
+/// 与既有单测漂移；`name` / `effortName` 只做展示投影，不写回 Host。
 struct ModelTriggerState: Equatable {
+ /// 无障碍值：`模型名 · 强度` / `模型名` / `正在加载模型…` / `请选择模型`。
+ /// 视觉上只有「名称 + 徽标」两段时也由它兜底（例如加载中、未选模型）。
     var text: String
+ /// 结构化模型名。nil = 尚无可用模型（加载中 / 未选择 / 目录缺项），视图只读 `text`。
+    var name: String? = nil
+ /// 结构化推理强度名（已本地化）。nil = 该模型没有推理元数据：**不画徽标**。
+    var effortName: String? = nil
     var isLoading: Bool = false
 }
 
@@ -243,6 +253,7 @@ extension ModelCatalog {
     }
 
  /// Status-strip trigger text: "模型名 · 推理等级", "模型名", or the placeholder.
+ /// DD-07: 同时产出结构化 `name` / `effortName`（可空），徽标画不画由 `effortName` 决定。
     func triggerState(for selection: ModelSelection?, isLoading: Bool) -> ModelTriggerState {
         if isLoading, selection == nil {
             return ModelTriggerState(text: L10n.t("正在加载模型…"), isLoading: true)
@@ -252,8 +263,13 @@ extension ModelCatalog {
             return ModelTriggerState(text: L10n.t("请选择模型"), isLoading: isLoading)
         }
         if let effort = effortName(for: selection), !effort.isEmpty {
-            return ModelTriggerState(text: "\(model.name) · \(effort)", isLoading: false)
+            return ModelTriggerState(
+                text: "\(model.name) · \(effort)",
+                name: model.name,
+                effortName: effort,
+                isLoading: false
+            )
         }
-        return ModelTriggerState(text: model.name, isLoading: false)
+        return ModelTriggerState(text: model.name, name: model.name, isLoading: false)
     }
 }

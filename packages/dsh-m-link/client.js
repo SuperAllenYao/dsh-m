@@ -29,80 +29,150 @@ window.__ModuleLoader__.load({
 		const POLL_MS = 5000;
 		const DEPLOY_POLL_MS = 700;
 
+		// DD-13/DD-14: 七段骨架的单文件内联样式（无构建步骤）。间距只取
+		// 4 / 8 / 12 / 16 / 20 / 24；并排卡 stretch 等高、并列按钮 flex: 1 1 0
+		// 等宽、控件与说明间距 ≥ 12；标签列定宽 104、值左对齐等宽；
+		// 长地址按整词换行（不再 word-break: break-all）。
 		const styles = {
-			panel: { display: "flex", flexDirection: "column", gap: "14px", fontSize: "13px", lineHeight: "1.5" },
-			card: {
-				border: "1px solid color-mix(in srgb, currentColor 14%, transparent)",
-				borderRadius: "10px",
-				padding: "12px",
-				background: "color-mix(in srgb, currentColor 3%, transparent)",
-			},
+			panel: { display: "flex", flexDirection: "column", gap: "16px", fontSize: "13px", lineHeight: "1.5" },
+			// 页头：标题 + 一行副标题；右侧服务状态胶囊。
+			head: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "16px", paddingBottom: "16px", borderBottom: "1px solid color-mix(in srgb, currentColor 12%, transparent)" },
+			headText: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 },
 			h2: { fontSize: "14px", fontWeight: 600, margin: 0 },
-			sub: { fontSize: "12px", opacity: 0.62, margin: "2px 0 0" },
-			row: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "7px 0" },
+			sub: { fontSize: "12px", opacity: 0.62, margin: 0, minWidth: 0 },
+			pill: {
+				display: "inline-flex",
+				alignItems: "center",
+				gap: "8px",
+				height: "24px",
+				padding: "0 12px",
+				borderRadius: "999px",
+				border: "1px solid color-mix(in srgb, currentColor 16%, transparent)",
+				background: "color-mix(in srgb, currentColor 6%, transparent)",
+				fontSize: "11.5px",
+				fontWeight: 600,
+				whiteSpace: "nowrap",
+				flex: "0 0 auto",
+			},
+			// 顶部三格摘要（服务 / 绑定 / 远程中转）。
+						// 三格一行（AC-13「三格摘要」）；宿主可用宽度约 570–880，格子内长值省略，
+			// 完整 origin 在下方「远程中转」的只读行里。
+			statusGrid: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px" },
+			stat: { border: "1px solid color-mix(in srgb, currentColor 14%, transparent)", borderRadius: "12px", background: "color-mix(in srgb, currentColor 3%, transparent)", padding: "12px 16px", minWidth: 0 },
+			statKey: { fontSize: "11.5px", opacity: 0.62 },
+			statValue: { display: "flex", alignItems: "center", gap: "8px", marginTop: "8px", fontSize: "13px", fontWeight: 600, minWidth: 0 },
+			statValueText: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
+			statNote: { fontSize: "11.5px", opacity: 0.62, marginTop: "4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+			// 卡片容器 + 卡头 + 卡身（卡身统一 12 的纵向节奏）。
+			card: { border: "1px solid color-mix(in srgb, currentColor 14%, transparent)", borderRadius: "12px", padding: "16px", background: "color-mix(in srgb, currentColor 3%, transparent)" },
+			cardHeader: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", minWidth: 0 },
+			cardTitle: { fontSize: "13px", fontWeight: 600, margin: 0, flex: "0 0 auto", whiteSpace: "nowrap" },
+			cardSub: { fontSize: "12px", opacity: 0.62, margin: 0, minWidth: 0, textAlign: "right", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+			cardBody: { display: "flex", flexDirection: "column", gap: "12px", marginTop: "12px", minWidth: 0 },
+			// 「标签列 104 + 值左对齐」行（连接信息 / 远程中转只读值 / 本地数据）。
+			row: { display: "flex", alignItems: "baseline", gap: "12px", padding: "8px 0", minWidth: 0 },
 			rowBorder: { borderTop: "1px solid color-mix(in srgb, currentColor 8%, transparent)" },
-			label: { opacity: 0.66, flex: "0 0 auto" },
-			value: { textAlign: "right", wordBreak: "break-all", fontVariantNumeric: "tabular-nums" },
+			rowColumn: { flex: "1 1 calc(50% - 6px)", minWidth: "240px" },
+			rowLabel: { flex: "0 0 104px", fontSize: "12.5px", opacity: 0.62 },
+			value: { flex: "1 1 0", minWidth: 0, textAlign: "left", wordBreak: "normal", overflowWrap: "anywhere", fontVariantNumeric: "tabular-nums" },
 			mono: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "11.5px" },
-			// English labels are longer than the zh originals: keep key actions on one
-			// line and ellipsize instead of wrapping/overflowing (presentation-level,
-			// DD-10).
+			infoCols: { display: "flex", flexWrap: "wrap", gap: "12px", minWidth: 0 },
+			footnote: { fontSize: "11.5px", opacity: 0.55, lineHeight: 1.6, margin: 0, wordBreak: "normal", overflowWrap: "anywhere" },
+			securityNote: { fontSize: "11.5px", opacity: 0.55, lineHeight: 1.6, margin: 0 },
+			// 按钮：同一行等高（32）、并列按钮等宽（flex: 1 1 0）。
 			button: {
 				font: "inherit",
 				fontSize: "12px",
-				padding: "5px 12px",
-				borderRadius: "7px",
+				boxSizing: "border-box",
+				display: "inline-block",
+				height: "32px",
+				lineHeight: "30px",
+				padding: "0 12px",
+				borderRadius: "8px",
 				cursor: "pointer",
 				border: "1px solid color-mix(in srgb, currentColor 22%, transparent)",
 				background: "color-mix(in srgb, currentColor 6%, transparent)",
 				color: "inherit",
+				textAlign: "center",
 				whiteSpace: "nowrap",
 				overflow: "hidden",
 				textOverflow: "ellipsis",
 				maxWidth: "100%",
+				minWidth: 0,
 			},
 			buttonPrimary: {
 				font: "inherit",
 				fontSize: "12px",
-				padding: "5px 12px",
-				borderRadius: "7px",
+				boxSizing: "border-box",
+				display: "inline-block",
+				height: "32px",
+				lineHeight: "30px",
+				padding: "0 12px",
+				borderRadius: "8px",
 				cursor: "pointer",
 				border: "1px solid color-mix(in srgb, currentColor 30%, transparent)",
 				background: "color-mix(in srgb, currentColor 14%, transparent)",
 				color: "inherit",
 				fontWeight: 600,
+				textAlign: "center",
 				whiteSpace: "nowrap",
 				overflow: "hidden",
 				textOverflow: "ellipsis",
 				maxWidth: "100%",
+				minWidth: 0,
 			},
 			buttonDanger: {
 				font: "inherit",
 				fontSize: "12px",
-				padding: "4px 10px",
-				borderRadius: "6px",
+				boxSizing: "border-box",
+				display: "inline-block",
+				height: "32px",
+				lineHeight: "30px",
+				padding: "0 12px",
+				borderRadius: "8px",
 				cursor: "pointer",
 				border: "1px solid color-mix(in srgb, #e5484d 55%, transparent)",
 				background: "transparent",
 				color: "color-mix(in srgb, #e5484d 86%, currentColor)",
+				textAlign: "center",
 				whiteSpace: "nowrap",
 				overflow: "hidden",
 				textOverflow: "ellipsis",
 				maxWidth: "100%",
+				minWidth: 0,
 			},
 			buttonDisabled: { opacity: 0.45, cursor: "default" },
-			badge: { display: "inline-block", fontSize: "11px", padding: "1px 7px", borderRadius: "999px", border: "1px solid color-mix(in srgb, currentColor 20%, transparent)" },
-			dot: (color) => ({ display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", background: color, marginRight: "6px", verticalAlign: "middle" }),
+			buttonStretch: { flex: "1 1 0", minWidth: 0 },
 			banner: {
 				border: "1px solid color-mix(in srgb, #e5484d 55%, transparent)",
 				background: "color-mix(in srgb, #e5484d 10%, transparent)",
-				borderRadius: "8px",
-				padding: "10px 12px",
+				borderRadius: "12px",
+				padding: "12px 16px",
 				fontSize: "12px",
 			},
-			grid: { display: "flex", gap: "14px", alignItems: "flex-start", flexWrap: "wrap" },
-			qrBox: { flex: "0 0 210px", boxSizing: "border-box", display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" },
-			qrImg: { width: "186px", height: "186px", imageRendering: "pixelated", background: "#fff", borderRadius: "8px", padding: "6px", boxSizing: "border-box" },
+			dot: (color) => ({ display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", background: color, flex: "0 0 auto" }),
+			// 配对码 / 扫码配对并排（stretch 等高；按钮压在卡底 → 同一水平线）。
+			pairGrid: { display: "flex", flexWrap: "wrap", alignItems: "stretch", gap: "12px" },
+			pairCard: {
+				border: "1px solid color-mix(in srgb, currentColor 14%, transparent)",
+				borderRadius: "12px",
+				padding: "16px",
+				background: "color-mix(in srgb, currentColor 3%, transparent)",
+				display: "flex",
+				flexDirection: "column",
+				flex: "1 1 240px",
+				minWidth: 0,
+			},
+			pairBody: { display: "flex", flexDirection: "column", gap: "12px", marginTop: "12px", flex: "1 1 auto", minWidth: 0 },
+			pairCodeDigits: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "34px", fontWeight: 600, letterSpacing: "0.14em", fontVariantNumeric: "tabular-nums", lineHeight: 1.15, whiteSpace: "nowrap" },
+			pairCodeExpired: { opacity: 0.4 },
+			progressTrack: { height: "4px", borderRadius: "999px", background: "color-mix(in srgb, currentColor 12%, transparent)", overflow: "hidden" },
+			progressFill: (percent, color) => ({ height: "100%", width: Math.max(0, Math.min(100, percent)) + "%", background: color, transition: "width 0.9s linear" }),
+			progressMeta: { display: "flex", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", fontSize: "11.5px", opacity: 0.62 },
+			pairHint: { fontSize: "11.5px", opacity: 0.55, lineHeight: 1.6, margin: 0, marginTop: "auto", wordBreak: "normal", overflowWrap: "anywhere" },
+			pairActions: { display: "flex", gap: "12px", minWidth: 0 },
+			qrStage: { display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0 },
+			qrImg: { width: "186px", height: "186px", imageRendering: "pixelated", background: "#fff", borderRadius: "12px", padding: "8px", boxSizing: "border-box" },
 			qrPlaceholder: {
 				width: "186px",
 				height: "186px",
@@ -113,13 +183,11 @@ window.__ModuleLoader__.load({
 				padding: "16px",
 				boxSizing: "border-box",
 				border: "1px dashed color-mix(in srgb, currentColor 22%, transparent)",
-				borderRadius: "8px",
+				borderRadius: "12px",
 				opacity: 0.7,
 				fontSize: "12px",
 			},
- // P3/D6: the inline QR stays compact, but is a real button so the dense
- // payload can be scanned from a full-screen, much larger rendering.
-			qrButton: { padding: 0, margin: 0, border: "none", background: "none", cursor: "zoom-in", display: "block", lineHeight: 0, borderRadius: "8px" },
+			qrButton: { padding: 0, margin: 0, border: "none", background: "none", cursor: "zoom-in", display: "block", lineHeight: 0, borderRadius: "12px" },
 			qrOverlay: {
 				position: "fixed",
 				inset: 0,
@@ -137,7 +205,7 @@ window.__ModuleLoader__.load({
 				alignItems: "center",
 				gap: "12px",
 				padding: "16px",
-				borderRadius: "14px",
+				borderRadius: "12px",
 				background: "#fff",
 				color: "#111",
 				boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)",
@@ -146,46 +214,44 @@ window.__ModuleLoader__.load({
 			qrOverlayImg: {
 				display: "block",
 				background: "#fff",
- // Fullscreen enlarging for high-density payloads (D6): >= 320px, capped
- // at 420px so the quiet zone always fits on a laptop screen.
+				// Fullscreen enlarging for high-density payloads (D6): >= 320px, capped
+				// at 420px so the quiet zone always fits on a laptop screen.
 				width: "clamp(320px, 62vw, 420px)",
 				height: "clamp(320px, 62vw, 420px)",
 				imageRendering: "pixelated",
 			},
 			qrOverlayHint: { fontSize: "12px", color: "#333", opacity: 0.72, textAlign: "center" },
-			grow: { flex: "1 1 280px", minWidth: "260px", display: "flex", flexDirection: "column", gap: "14px" },
-			pairCodeRow: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "14px", flexWrap: "wrap" },
-			pairCodeDigits: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "30px", fontWeight: 600, letterSpacing: "6px", fontVariantNumeric: "tabular-nums", lineHeight: 1.15, whiteSpace: "nowrap" },
-			pairCodeExpired: { opacity: 0.4 },
-			progressTrack: { height: "4px", borderRadius: "999px", background: "color-mix(in srgb, currentColor 12%, transparent)", overflow: "hidden", marginTop: "2px" },
-			progressFill: (percent, color) => ({ height: "100%", width: Math.max(0, Math.min(100, percent)) + "%", background: color, transition: "width 0.9s linear" }),
-			deviceRow: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "9px 0" },
-			deviceMeta: { display: "flex", flexDirection: "column", gap: "1px", minWidth: 0 },
-			deviceName: { fontWeight: 600, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-			auditList: { display: "flex", flexDirection: "column", gap: "3px", marginTop: "6px" },
-			auditLine: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "11px", opacity: 0.66, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-			footer: { fontSize: "11.5px", opacity: 0.55 },
+			// 远程中转：三行只读值 + 折叠表单 + 折叠外主按钮 + 脚注。
+			fold: { borderTop: "1px solid color-mix(in srgb, currentColor 8%, transparent)", paddingTop: "12px", minWidth: 0 },
+			disclosure: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", opacity: 0.8, cursor: "pointer", minWidth: 0 },
+			chevron: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: "12px", flex: "0 0 auto", opacity: 0.7, transition: "transform 0.16s ease" },
+			relayForm: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 },
+			fieldRow: { display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "12px", minWidth: 0 },
+			field: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 },
+			fieldLabel: { fontSize: "11.5px", opacity: 0.6, whiteSpace: "nowrap" },
 			input: {
 				font: "inherit",
 				fontSize: "12px",
-				padding: "5px 8px",
-				borderRadius: "7px",
+				boxSizing: "border-box",
+				height: "32px",
+				width: "100%",
+				padding: "0 8px",
+				borderRadius: "8px",
 				border: "1px solid color-mix(in srgb, currentColor 22%, transparent)",
 				background: "color-mix(in srgb, currentColor 4%, transparent)",
 				color: "inherit",
 				minWidth: 0,
-				flex: "1 1 160px",
 			},
-			formGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", marginTop: "6px" },
-			fieldLabel: { fontSize: "11.5px", opacity: 0.6, marginBottom: "2px", display: "block" },
-			stepList: { display: "flex", flexDirection: "column", gap: "4px", marginTop: "8px" },
+			formGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "12px", marginTop: "12px", alignItems: "end" },
+			checkRow: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", opacity: 0.75, minWidth: 0 },
+			actions: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", minWidth: 0 },
+			stepList: { display: "flex", flexDirection: "column", gap: "4px" },
 			stepRow: { display: "flex", alignItems: "baseline", gap: "8px", fontSize: "12px", flexWrap: "wrap" },
 			stepDotStyle: { width: "16px", display: "inline-block", textAlign: "center", opacity: 0.8 },
 			deployLog: {
-				marginTop: "8px",
 				maxHeight: "220px",
 				overflow: "auto",
-				padding: "8px",
+				padding: "12px",
 				borderRadius: "8px",
 				border: "1px solid color-mix(in srgb, currentColor 10%, transparent)",
 				background: "color-mix(in srgb, currentColor 2%, transparent)",
@@ -199,9 +265,8 @@ window.__ModuleLoader__.load({
 			logWarn: { opacity: 1, color: "color-mix(in srgb, #f5a623 80%, currentColor)" },
 			logError: { opacity: 1, color: "color-mix(in srgb, #e5484d 88%, currentColor)" },
 			promptBox: {
-				marginTop: "8px",
-				padding: "10px 12px",
-				borderRadius: "8px",
+				padding: "12px 16px",
+				borderRadius: "12px",
 				border: "1px solid color-mix(in srgb, #f5a623 55%, transparent)",
 				background: "color-mix(in srgb, #f5a623 10%, transparent)",
 				fontSize: "12px",
@@ -209,24 +274,17 @@ window.__ModuleLoader__.load({
 				flexDirection: "column",
 				gap: "8px",
 			},
-			hintList: { fontSize: "11.5px", opacity: 0.7, marginTop: "6px", lineHeight: 1.5 },
+			hintList: { fontSize: "11.5px", opacity: 0.7, lineHeight: 1.5, wordBreak: "normal", overflowWrap: "anywhere" },
 			successBox: {
-				marginTop: "8px",
-				padding: "10px 12px",
-				borderRadius: "8px",
+				padding: "12px 16px",
+				borderRadius: "12px",
 				border: "1px solid color-mix(in srgb, #30a46c 45%, transparent)",
 				background: "color-mix(in srgb, #30a46c 8%, transparent)",
 				fontSize: "12px",
 			},
-			// AC-25: top binding card (DD-11). Dot colour follows StatusDot's palette.
-			bindingCard: { display: "flex", alignItems: "flex-start", padding: "12px" },
-			bindingDot: (color) => ({ display: "inline-block", width: "7px", height: "7px", borderRadius: "50%", background: color, marginRight: "8px", marginTop: "6px", flex: "0 0 auto" }),
-			bindingTitle: { fontSize: "13px" },
-			bindingBadge: { display: "inline-block", fontSize: "11px", padding: "1px 7px", borderRadius: "999px", border: "1px solid color-mix(in srgb, currentColor 20%, transparent)", marginLeft: "8px" },
-			// AC-26/27: neutral notice cards (DD-11). `warn` = rejected pairing attempt,
-			// `info` = upgrade migration note. Deliberately NOT the red `banner`:
-			// that one is reserved for errors the user must fix.
-			noticeCard: { borderRadius: "8px", padding: "10px 12px", fontSize: "12px", display: "flex", flexDirection: "column", gap: "6px" },
+			// 条件通知卡（rejected / migration）：文案在左、按钮在右。
+			noticeRow: { display: "flex", alignItems: "center", gap: "12px", borderRadius: "12px", padding: "12px 16px", fontSize: "12px", minWidth: 0 },
+			noticeBody: { display: "flex", flexDirection: "column", gap: "4px", flex: "1 1 auto", minWidth: 0 },
 			noticeWarn: {
 				border: "1px solid color-mix(in srgb, #f5a623 45%, transparent)",
 				background: "color-mix(in srgb, #f5a623 8%, transparent)",
@@ -235,40 +293,48 @@ window.__ModuleLoader__.load({
 				border: "1px solid color-mix(in srgb, currentColor 16%, transparent)",
 				background: "color-mix(in srgb, currentColor 4%, transparent)",
 			},
+			noticeCard: { borderRadius: "12px", padding: "12px 16px", fontSize: "12px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
 			noticeTitle: { fontSize: "12.5px", fontWeight: 600 },
-			noticeActions: { display: "flex", gap: "8px" },
-			// AC-30/31: the address note under the deploy log and its expandable
-			// "更新对外地址" (DEC-22: expand + confirm, never a plain one-click button).
+			noticeActions: { display: "flex", alignItems: "center", gap: "12px", flex: "0 0 auto" },
+			// 部署链路（地址提示 / 结果 / 恢复失败）：只调容器与间距，内容结构不动。
 			addrSummary: { cursor: "pointer", fontSize: "12px", opacity: 0.75 },
-			addrBody: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "8px" },
-			// AC-31 "恢复未完成": not dismissible — solid red box spelling out the
-			// snapshot directory and error code so the release stage can recover.
+			addrBody: { display: "flex", flexDirection: "column", gap: "12px", marginTop: "8px" },
 			restoreFailedBox: {
-				marginTop: "8px",
-				padding: "10px 12px",
-				borderRadius: "8px",
+				padding: "12px 16px",
+				borderRadius: "12px",
 				border: "1px solid color-mix(in srgb, #e5484d 70%, transparent)",
 				background: "color-mix(in srgb, #e5484d 14%, transparent)",
 				fontSize: "12px",
 				display: "flex",
 				flexDirection: "column",
-				gap: "6px",
+				gap: "8px",
 			},
-			resultSubtitle: { fontSize: "12px", opacity: 0.72, marginTop: "2px" },
+			resultSubtitle: { fontSize: "12px", opacity: 0.72 },
+			// 本地数据：运维四键同行等宽 + 审计。
+			opsRow: { display: "flex", alignItems: "center", gap: "12px", paddingTop: "12px", borderTop: "1px solid color-mix(in srgb, currentColor 8%, transparent)", minWidth: 0 },
+			opsButtons: { display: "flex", alignItems: "center", gap: "12px", flex: "1 1 0", minWidth: 0 },
+			opsLabel: { fontSize: "12.5px", opacity: 0.62, flex: "0 0 auto" },
+			auditList: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 },
+			auditLine: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "11px", opacity: 0.66, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+			// 已配对设备。
+			deviceRow: { display: "flex", alignItems: "center", gap: "12px", padding: "8px 0", minWidth: 0 },
+			deviceMeta: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: "1 1 auto" },
+			deviceName: { fontWeight: 600, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+			linkButton: { font: "inherit", fontSize: "12px", color: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", opacity: 0.7, whiteSpace: "nowrap", textAlign: "left" },
+			copyValue: { font: "inherit", fontSize: "11.5px", color: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", opacity: 0.8, whiteSpace: "normal", wordBreak: "normal", overflowWrap: "anywhere", textAlign: "left", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" },
 			toast: {
 				position: "fixed",
 				right: "20px",
 				bottom: "20px",
 				zIndex: 60,
-				padding: "10px 14px",
-				borderRadius: "9px",
+				padding: "12px 16px",
+				borderRadius: "8px",
 				border: "1px solid rgba(255, 255, 255, 0.14)",
 				background: "#23262b",
 				color: "#eef1f5",
 				fontSize: "12px",
 				boxShadow: "0 14px 34px rgba(0, 0, 0, 0.5)",
 			},
-			linkButton: { font: "inherit", fontSize: "12px", color: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", opacity: 0.7, whiteSpace: "nowrap" },
 		};
 
 		// -------------------------------------------------------------------------
@@ -290,8 +356,6 @@ window.__ModuleLoader__.load({
 				"common.copied": "已复制",
 				"common.cancel": "取消",
 				"common.unknownReason": "未知原因",
-				"common.unknown": "未知",
-				"common.disabled": "未启用",
 				"common.listSeparator": "；",
 				"time.justNow": "刚刚",
 				"time.minutesAgo": "{n} 分钟前",
@@ -339,19 +403,13 @@ window.__ModuleLoader__.load({
 				"notice.migration.body": "保留最近使用的「{name}」；另有 {count} 台已失效，下次连接会收到「设备已被撤销」。",
 				"notice.ack": "知道了",
 				"binding.unbound.title": "未绑定手机",
-				"binding.unbound.body": "配对后，这台 Mac 只归那台手机所有；其它手机配对会被拒绝。",
-				"binding.bound.prefix": "已绑定：",
 				"binding.online": "在线",
 				"binding.offline": "未连接",
-				"binding.bound.body": "这台 Mac 只归这台手机所有；其它手机配对会被拒绝。更换手机请先在下方点「撤销」。",
 				"relay.title": "远程中转（自建服务器）",
-				"relay.deployed": "已部署 · {origin}",
 				"relay.runtimeTunnel": " · 运行时隧道 {state}",
 				"relay.subtitle": "一台服务器只运行一份中转服务。已经部署过的话，这台 Mac 会直接接入，不重复部署。",
 				"relay.sshMissing": "本机缺少 ssh / scp / ssh-keyscan，无法部署。macOS 自带 OpenSSH，请检查 PATH。",
 				"relay.assetsMissing": "插件内没有可用的 relay 二进制：请在仓库执行 bash packages/dsh-m-relay/scripts/build-release.sh 后重新部署插件。",
-				"relay.currentServer": "当前服务器：{origin} · pin {pin}…",
-				"relay.deployedAt": "（部署于 {time}）",
 				"relay.field.host": "服务器地址（IP 或域名）",
 				"relay.placeholder.host": "例如 relay.example.com",
 				"relay.field.auth": "认证方式",
@@ -412,9 +470,9 @@ window.__ModuleLoader__.load({
 				"cert.rotateLeafConfirm": "用同一 CA 重签叶证书？已配对设备无需重新扫码。",
 				"cert.rotateCaConfirm1": "轮换 CA 会归档旧证书并撤销全部已配对设备，所有手机都必须重新扫码配对。确认继续？",
 				"cert.rotateCaConfirm2": "再次确认：这会立即断开所有手机连接。",
-				"cert.rotateLeaf": "重签叶证书",
+				"cert.rotateLeaf": "轮换叶子证书",
 				"cert.rotateLeafTitle": "同一 CA 重签叶证书，CA pin 不变",
-				"cert.rotateCa": "轮换 CA",
+				"cert.rotateCa": "轮换 CA 证书",
 				"cert.rotateCaTitle": "归档 CA 并撤销全部设备，需要所有手机重新配对",
 				"apns.test": "发送测试通知",
 				"apns.testTitle": "通过 APNs 或 stub 发送一条测试通知",
@@ -424,7 +482,6 @@ window.__ModuleLoader__.load({
 				"apns.modeError": "APNs 当前为 {mode} 模式：{reason}",
 				"apns.notConfigured": "未配置",
 				"panel.title": "DSH-m 手机连接",
-				"panel.subtitle": "手机与这台 Mac 处于同一网络时，用 DSH-m App 扫描二维码即可连接。",
 				"panel.notReady": "插件尚未就绪：修复下方问题后重新打开本页。",
 				"panel.statusError": "无法读取插件状态：{message}",
 				"panel.incompatible": "当前 DSH 版本不兼容",
@@ -432,29 +489,25 @@ window.__ModuleLoader__.load({
 				"panel.contractHint": "插件依赖 DSH 的 /connect 契约（301 重定向 + cookie + /api/remote.mux）。升级 DSH 后请更新 dsh-m-link，或回退到兼容版本。",
 				"panel.online": "服务在线",
 				"panel.offline": "服务未就绪",
-				"panel.versionPort": "v{version} · TLS 端口 {port}",
 				"panel.securityNote": "安全提示：手机配对后等同于本机 owner 权限（可执行命令）。手机丢失时请立即撤销设备。配对令牌仅在本页显示，不写入日志与磁盘{debug}。",
 				"panel.securityNoteDebug": "（当前实例开启了 debug 通道，仅用于联调）",
 				"pair.code.title": "配对码",
 				"pair.code.locked": "错误次数过多，已作废",
-				"pair.code.enterHint": "手机 App → 输入配对码（无需扫码）",
+				"pair.code.enterHint": "手机 App → 输入配对码",
 				"pair.code.generating": "正在生成配对码…",
 				"pair.code.refresh": "刷新配对码",
 				"pair.code.expiredRefreshing": "已过期，正在自动刷新…",
 				"pair.code.remaining": "剩余 {seconds} 秒",
 				"pair.code.attempts": "输错 {max} 次作废 · 剩余 {left} 次",
-				"pair.code.hint": "码 2 分钟有效，仅可用一次；点「刷新配对码」立即更换。手机与 Mac 同一 Wi-Fi 时可自动发现，或已配置远程服务器时经公网配对。",
+				"pair.code.hint": "2 分钟有效、仅可用一次。同一 Wi-Fi 下手机可自动发现，不必扫码。",
 				"pair.qr.zoomHint": "点击放大二维码",
 				"pair.qr.zoomAria": "放大配对二维码",
 				"pair.qr.alt": "配对二维码",
 				"pair.qr.error": "二维码渲染不可用：{message}",
 				"pair.qr.generating": "正在生成二维码…",
-				"pair.qr.expiresIn": "二维码 {seconds} 秒后过期",
-				"pair.qr.clickToZoom": " · 点击放大",
 				"pair.qr.expired": "二维码已过期，点击刷新",
 				"pair.qr.refresh": "刷新二维码",
-				"pair.copy": "复制配对信息",
-				"pair.qr.note": "二维码只在这里显示；配对一个手机后请刷新。",
+				"pair.copy": "复制链接",
 				"pair.qr.zoomAriaOverlay": "放大的配对二维码",
 				"pair.qr.altZoom": "配对二维码（放大）",
 				"pair.qr.overlayHint": "手机 App 扫描此二维码 · 按 ESC 或点击空白处关闭",
@@ -462,25 +515,7 @@ window.__ModuleLoader__.load({
 				"conn.listenAddress": "监听地址",
 				"conn.caFingerprint": "CA 指纹 (SPKI pin)",
 				"conn.leafSha": "叶证书 SHA-256",
-				"conn.leafExpiry": "叶证书到期",
-				"conn.phoneOrigin": "手机可见 origin",
-				"conn.localOrigin": "本机 origin（不发给手机）",
-				"conn.relay": "远程服务器",
-				"conn.relayUnconfigured": "未配置（LAN 直连；可选：在插件 tunnel.enabled 开启后经自建中继）",
-				"conn.relayConnected": "已连接 · {origin}",
-				"conn.relayConnecting": "连接中…",
-				"conn.relayFailed": "连接失败：{message}",
-				"conn.bonjour": "局域网发现 (Bonjour)",
-				"conn.bonjourDisabled": "已关闭（bonjour.enabled=false）",
-				"conn.bonjourBroadcast": "已广播 _dshm._tcp",
-				"conn.bonjourInactive": "未启用（仅在 bindHost=0.0.0.0 时广播）",
-				"conn.apns": "APNs 推送",
-				"conn.apnsConfigured": "已配置 ({environment})",
-				"conn.apnsStub": "stub（未配置，仅记录）",
-				"conn.apnsError": "错误：{message}",
-				"devices.title": "已配对设备 ({count})",
-				"devices.hint": "撤销后该设备立即断开并拉黑",
-				"devices.empty": "还没有已配对设备。",
+				"devices.empty": "还没有已配对手机，在上方输入配对码或扫码即可。",
 				"devices.lastActive": "最近活跃 {time}",
 				"devices.pushReady": "在线 · 可推送",
 				"devices.paired": "已配对",
@@ -489,7 +524,35 @@ window.__ModuleLoader__.load({
 				"localData.title": "本地数据",
 				"localData.showAudit": "查看审计",
 				"localData.hideAudit": "收起审计",
-				"localData.deviceRegistry": "设备注册表",
+				"pair.qr.title": "扫码配对",
+				"pair.qr.remaining": "剩余 {seconds} 秒",
+				"pair.qr.zoomNote": "点击二维码可放大 · 扫码后在手机上确认",
+				"panel.tagline": "这台 Mac 只归一台手机所有",
+				"status.service": "服务",
+				"status.service.running": "运行中",
+				"status.service.notReady": "未就绪",
+				"status.service.port": "TLS 端口 {port}",
+				"status.binding": "绑定",
+				"status.binding.waiting": "等待手机接入",
+				"status.binding.waitingPair": "等待手机配对",
+				"status.relay": "远程中转",
+				"status.relay.deployed": "已部署",
+				"status.relay.notDeployed": "未部署",
+				"status.relay.lanOnly": "仅同一 Wi-Fi 可用",
+				"relay.sub.deployed": "已部署",
+				"relay.sub.use": "不在同一 Wi-Fi 时使用",
+				"relay.row.server": "服务器",
+				"relay.row.pin": "证书 pin",
+				"relay.row.deployedAt": "部署时间",
+				"relay.fold.config": "修改服务器配置",
+				"relay.field.sshPort": "SSH 端口",
+				"relay.field.user": "用户名",
+				"conn.subtitleLocal": "本机监听",
+				"devices.titlePlain": "已配对设备",
+				"devices.countHint": "{count} 台 · 可撤销",
+				"devices.countZero": "0 台",
+				"localData.ops": "运维",
+				"localData.deviceRegistry": "设备登记",
 				"localData.certDir": "证书目录",
 			},
 			en: {
@@ -497,8 +560,6 @@ window.__ModuleLoader__.load({
 				"common.copied": "Copied",
 				"common.cancel": "Cancel",
 				"common.unknownReason": "unknown reason",
-				"common.unknown": "unknown",
-				"common.disabled": "Off",
 				"common.listSeparator": "; ",
 				"time.justNow": "just now",
 				"time.minutesAgo": "{n} minutes ago",
@@ -546,19 +607,13 @@ window.__ModuleLoader__.load({
 				"notice.migration.body": "Kept the most recently used \"{name}\"; {count} other devices were invalidated and will see \"Device revoked\" on their next connection.",
 				"notice.ack": "Got it",
 				"binding.unbound.title": "No phone paired",
-				"binding.unbound.body": "Once paired, this Mac belongs to that phone only; other phones' pairing attempts are rejected.",
-				"binding.bound.prefix": "Paired: ",
 				"binding.online": "Online",
 				"binding.offline": "Offline",
-				"binding.bound.body": "This Mac belongs to this phone only; other pairing attempts are rejected. To switch phones, tap Revoke below first.",
 				"relay.title": "Remote relay (self-hosted server)",
-				"relay.deployed": "Deployed · {origin}",
 				"relay.runtimeTunnel": " · runtime tunnel {state}",
 				"relay.subtitle": "One server runs a single relay. If it is already deployed, this Mac joins it instead of deploying again.",
 				"relay.sshMissing": "ssh / scp / ssh-keyscan are missing on this Mac, so deployment cannot run. macOS ships OpenSSH; check PATH.",
 				"relay.assetsMissing": "No usable relay binary in the plugin: run bash packages/dsh-m-relay/scripts/build-release.sh in the repo, then redeploy the plugin.",
-				"relay.currentServer": "Current server: {origin} · pin {pin}…",
-				"relay.deployedAt": " (deployed {time})",
 				"relay.field.host": "Server address (IP or domain)",
 				"relay.placeholder.host": "e.g. relay.example.com",
 				"relay.field.auth": "Authentication",
@@ -610,7 +665,7 @@ window.__ModuleLoader__.load({
 				"netlog.emptyTitle": "No audit records",
 				"netlog.exportTitle": "Export plugin audit log (zip, generated locally)",
 				"netlog.generating": "Generating…",
-				"netlog.export": "Export network log",
+				"netlog.export": "Export log",
 				"netlog.failed": "Export failed: could not read the audit log. Try again.",
 				"netlog.ready": "Generated and downloaded; check your Downloads folder.",
 				"netlog.empty": "No audit records yet; nothing to export.",
@@ -619,11 +674,11 @@ window.__ModuleLoader__.load({
 				"cert.rotateLeafConfirm": "Re-sign the leaf certificate with the same CA? Paired devices do not need to rescan.",
 				"cert.rotateCaConfirm1": "Rotating the CA archives the old certificate and revokes every paired device; all phones must pair again. Continue?",
 				"cert.rotateCaConfirm2": "Confirm again: this immediately disconnects every phone.",
-				"cert.rotateLeaf": "Re-sign leaf cert",
+				"cert.rotateLeaf": "Rotate leaf",
 				"cert.rotateLeafTitle": "Re-sign the leaf certificate with the same CA; the CA pin stays the same",
 				"cert.rotateCa": "Rotate CA",
 				"cert.rotateCaTitle": "Archive the CA and revoke all devices; every phone must pair again",
-				"apns.test": "Send test notification",
+				"apns.test": "Test push",
 				"apns.testTitle": "Send one test notification via APNs or the stub",
 				"apns.noToken": "APNs is configured, but no push token is registered: {reason}",
 				"apns.noTokenReason": "pair a phone and enable notifications first",
@@ -631,7 +686,6 @@ window.__ModuleLoader__.load({
 				"apns.modeError": "APNs is in {mode} mode: {reason}",
 				"apns.notConfigured": "not configured",
 				"panel.title": "DSH-m Phone Link",
-				"panel.subtitle": "When your phone and this Mac are on the same network, scan the QR code with the DSH-m app to connect.",
 				"panel.notReady": "The plugin is not ready: fix the issue below, then reopen this page.",
 				"panel.statusError": "Could not read plugin status: {message}",
 				"panel.incompatible": "This DSH version is not compatible",
@@ -639,29 +693,25 @@ window.__ModuleLoader__.load({
 				"panel.contractHint": "The plugin depends on DSH's /connect contract (301 redirect + cookie + /api/remote.mux). After upgrading DSH, update dsh-m-link or roll back to a compatible version.",
 				"panel.online": "Service online",
 				"panel.offline": "Service not ready",
-				"panel.versionPort": "v{version} · TLS port {port}",
 				"panel.securityNote": "Security: a paired phone has local owner privileges (can run commands). Revoke the device immediately if the phone is lost. The pairing token is shown only on this page and is never written to logs or disk{debug}.",
 				"panel.securityNoteDebug": " (this instance enables the debug channel for integration testing only)",
 				"pair.code.title": "Pairing code",
 				"pair.code.locked": "Too many wrong attempts; invalidated",
-				"pair.code.enterHint": "DSH-m app → enter the pairing code (no scan needed)",
+				"pair.code.enterHint": "DSH-m app → enter code",
 				"pair.code.generating": "Generating pairing code…",
 				"pair.code.refresh": "Refresh pairing code",
 				"pair.code.expiredRefreshing": "Expired; refreshing automatically…",
 				"pair.code.remaining": "{seconds}s left",
 				"pair.code.attempts": "Invalidated after {max} wrong attempts · {left} left",
-				"pair.code.hint": "The code is valid for 2 minutes and can be used once; click \"Refresh pairing code\" to replace it. On the same Wi-Fi as the Mac, discovery is automatic; with a remote relay configured, pairing works over the internet.",
+				"pair.code.hint": "Valid for 2 minutes and single use. On the same Wi-Fi the phone finds this Mac automatically, no scan needed.",
 				"pair.qr.zoomHint": "Click to enlarge the QR code",
 				"pair.qr.zoomAria": "Enlarge pairing QR code",
 				"pair.qr.alt": "Pairing QR code",
 				"pair.qr.error": "QR rendering unavailable: {message}",
 				"pair.qr.generating": "Generating QR code…",
-				"pair.qr.expiresIn": "QR code expires in {seconds}s",
-				"pair.qr.clickToZoom": " · click to enlarge",
 				"pair.qr.expired": "QR code expired; click refresh",
-				"pair.qr.refresh": "Refresh QR code",
-				"pair.copy": "Copy pairing info",
-				"pair.qr.note": "The QR code is shown only here; refresh it after pairing one phone.",
+				"pair.qr.refresh": "Refresh QR",
+				"pair.copy": "Copy link",
 				"pair.qr.zoomAriaOverlay": "Enlarged pairing QR code",
 				"pair.qr.altZoom": "Pairing QR code (enlarged)",
 				"pair.qr.overlayHint": "Scan this QR code with the DSH-m app · press ESC or click outside to close",
@@ -669,25 +719,7 @@ window.__ModuleLoader__.load({
 				"conn.listenAddress": "Listen address",
 				"conn.caFingerprint": "CA fingerprint (SPKI pin)",
 				"conn.leafSha": "Leaf cert SHA-256",
-				"conn.leafExpiry": "Leaf cert expiry",
-				"conn.phoneOrigin": "Phone-visible origin",
-				"conn.localOrigin": "Local origin (not sent to phones)",
-				"conn.relay": "Remote relay",
-				"conn.relayUnconfigured": "Not configured (direct LAN; optional: enable tunnel.enabled in the plugin to use a self-hosted relay)",
-				"conn.relayConnected": "Connected · {origin}",
-				"conn.relayConnecting": "Connecting…",
-				"conn.relayFailed": "Connection failed: {message}",
-				"conn.bonjour": "LAN discovery (Bonjour)",
-				"conn.bonjourDisabled": "Off (bonjour.enabled=false)",
-				"conn.bonjourBroadcast": "Broadcasting _dshm._tcp",
-				"conn.bonjourInactive": "Inactive (broadcasts only when bindHost=0.0.0.0)",
-				"conn.apns": "APNs push",
-				"conn.apnsConfigured": "Configured ({environment})",
-				"conn.apnsStub": "Stub (not configured, logs only)",
-				"conn.apnsError": "Error: {message}",
-				"devices.title": "Paired devices ({count})",
-				"devices.hint": "Revoking disconnects and blocks the device immediately",
-				"devices.empty": "No paired devices yet.",
+				"devices.empty": "No phone paired yet. Enter the pairing code or scan the QR code above.",
 				"devices.lastActive": "Last active {time}",
 				"devices.pushReady": "Online · push ready",
 				"devices.paired": "Paired",
@@ -696,8 +728,36 @@ window.__ModuleLoader__.load({
 				"localData.title": "Local data",
 				"localData.showAudit": "View audit",
 				"localData.hideAudit": "Hide audit",
+				"pair.qr.title": "Scan to pair",
+				"pair.qr.remaining": "{seconds}s left",
+				"pair.qr.zoomNote": "Click the QR code to enlarge · confirm the pairing on your phone",
+				"panel.tagline": "This Mac belongs to a single phone",
+				"status.service": "Service",
+				"status.service.running": "Running",
+				"status.service.notReady": "Not ready",
+				"status.service.port": "TLS port {port}",
+				"status.binding": "Binding",
+				"status.binding.waiting": "waiting for the phone",
+				"status.binding.waitingPair": "waiting for a phone",
+				"status.relay": "Remote relay",
+				"status.relay.deployed": "Deployed",
+				"status.relay.notDeployed": "Not deployed",
+				"status.relay.lanOnly": "Same Wi-Fi only",
+				"relay.sub.deployed": "Deployed",
+				"relay.sub.use": "Use when not on the same Wi-Fi",
+				"relay.row.server": "Server",
+				"relay.row.pin": "Certificate pin",
+				"relay.row.deployedAt": "Deployed",
+				"relay.fold.config": "Change server config",
+				"relay.field.sshPort": "SSH port",
+				"relay.field.user": "Username",
+				"conn.subtitleLocal": "Local listener",
+				"devices.titlePlain": "Paired devices",
+				"devices.countHint": "{count} paired · revocable",
+				"devices.countZero": "0",
+				"localData.ops": "Maintenance",
 				"localData.deviceRegistry": "Device registry",
-				"localData.certDir": "Certificate directory",
+				"localData.certDir": "Cert directory",
 			},
 		};
 
@@ -785,23 +845,27 @@ window.__ModuleLoader__.load({
 			return h("span", { style: styles.dot(color) });
 		}
 
+		// DD-14 行规范：标签列定宽 104、值左对齐等宽、可整词换行。
+		// `column` 用于两列信息卡（flex: 1 1 240px，窄宽度自动退单列）。
 		function Row(props) {
-			const { label, children, first, mono } = props;
+			const { label, children, first, mono, column } = props;
+			const base = first === true ? styles.row : { ...styles.row, ...styles.rowBorder };
 			return h(
 				"div",
-				{ style: first === true ? styles.row : { ...styles.row, ...styles.rowBorder } },
-				h("span", { style: styles.label }, label),
+				{ style: column === true ? { ...base, ...styles.rowColumn } : base },
+				h("span", { style: styles.rowLabel }, label),
 				h("span", { style: mono === true ? { ...styles.value, ...styles.mono } : styles.value }, children),
 			);
 		}
 
 		function Button(props) {
-			const { children, onClick, variant, disabled, title, ...rest } = props;
+			const { children, onClick, variant, disabled, title, style, ...rest } = props;
 			const base = variant === "primary" ? styles.buttonPrimary : variant === "danger" ? styles.buttonDanger : styles.button;
 			// Forward data-* attributes so tests / automation can address a specific
 			// button (e.g. 「知道了」, 「确认更新对外地址」).
 			const dataAttrs = {};
 			for (const key of Object.keys(rest)) if (key.startsWith("data-")) dataAttrs[key] = rest[key];
+			const merged = { ...base, ...(style ?? {}) };
 			return h(
 				"button",
 				{
@@ -809,7 +873,7 @@ window.__ModuleLoader__.load({
 					onClick,
 					disabled,
 					title,
-					style: disabled ? { ...base, ...styles.buttonDisabled } : base,
+					style: disabled ? { ...merged, ...styles.buttonDisabled } : merged,
 					...dataAttrs,
 				},
 				children,
@@ -830,7 +894,7 @@ window.__ModuleLoader__.load({
 			};
 			return h(
 				"button",
-				{ type: "button", onClick: copy, style: { ...styles.linkButton, textAlign: "right", wordBreak: "break-all" }, title: T("common.copy") },
+				{ type: "button", onClick: copy, style: styles.copyValue, title: T("common.copy") },
 				copied ? T("common.copied") : value,
 			);
 		}
@@ -923,37 +987,82 @@ window.__ModuleLoader__.load({
 			return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
 		}
 
- // AC-25: the top binding card. Reads `status.pairing.bound` (IMP-2: non-null
- // only when exactly one active phone) — `connected` = that phone currently has
- // a live link. Before the first `status` arrives nothing is rendered.
-		function BindingStatusCard(props) {
-			const { bound, loaded } = props;
-			if (loaded !== true) return null;
-			if (bound === null || bound === undefined) {
-				return h(
-					"div",
-					{ style: { ...styles.card, ...styles.bindingCard }, "data-dshm-binding": "unbound" },
-					h("span", { style: styles.bindingDot("#8b949e") }),
-					h("div", null, h("div", { style: styles.bindingTitle }, T("binding.unbound.title")), h("div", { style: styles.sub }, T("binding.unbound.body"))),
-				);
-			}
-			return h(
+		// AC-13 / DD-13 顶部三格摘要：服务 / 绑定 / 远程中转。
+		// 绑定格沿用 AC-25 的标识：`data-dshm-binding` 只在首次 status 到达后出现
+		// （在此之前绑定状态未知），`data-dshm-binding-connected` 标在连接状态那行。
+		// 远程中转格读 RemoteRelayCard 上报的 deploy env（`relayEnv`），未到达前显示 —。
+		function StatusSummary(props) {
+			const { status, relayEnv } = props;
+			const loaded = status !== undefined;
+			const ready = status?.ready === true;
+			const bound = status?.pairing?.bound ?? null;
+			const connected = bound?.connected === true;
+			const tunnel = relayEnv?.tunnel;
+			const tunnelLoaded = relayEnv !== undefined;
+			const deployed = tunnel?.configured === true;
+			const origin = typeof tunnel?.controlOrigin === "string" ? tunnel.controlOrigin : "";
+			const deployedAt = typeof tunnel?.deployedAt === "string" ? Date.parse(tunnel.deployedAt) : undefined;
+
+			const serviceCell = h(
 				"div",
-				{ style: { ...styles.card, ...styles.bindingCard }, "data-dshm-binding": "bound" },
-				h("span", { style: styles.bindingDot(bound.connected === true ? "#30a46c" : "#8b949e") }),
+				{ style: styles.stat, "data-dshm-status-cell": "service" },
+				h("div", { style: styles.statKey }, T("status.service")),
 				h(
 					"div",
-					{ style: { minWidth: 0 } },
+					{ style: styles.statValue },
+					h(StatusDot, { ready, contract: status?.contract, started: status?.started }),
+					h("span", { style: styles.statValueText }, ready ? T("status.service.running") : T("status.service.notReady")),
+				),
+				h("div", { style: styles.statNote }, T("status.service.port", { port: String(status?.tls?.port ?? "—") })),
+			);
+
+			const bindingCell = h(
+				"div",
+				{ style: styles.stat, ...(loaded ? { "data-dshm-binding": bound === null ? "unbound" : "bound" } : {}) },
+				h("div", { style: styles.statKey }, T("status.binding")),
+				h(
+					"div",
+					{ style: styles.statValue },
+					h(StatusDot, { ready: connected }),
 					h(
-						"div",
-						{ style: styles.bindingTitle },
-						T("binding.bound.prefix"),
-						h("b", null, String(bound.name ?? "")),
-						h("span", { style: styles.bindingBadge, "data-dshm-binding-connected": bound.connected === true ? "1" : "0" }, bound.connected === true ? T("binding.online") : T("binding.offline")),
+						"span",
+						{ style: styles.statValueText },
+						loaded === false ? "—" : bound === null ? T("binding.unbound.title") : String(bound.name ?? ""),
 					),
-					h("div", { style: styles.sub }, T("binding.bound.body")),
+				),
+				loaded === false
+					? h("div", { style: styles.statNote }, "—")
+					: bound === null
+						? h("div", { style: styles.statNote }, T("status.binding.waitingPair"))
+						: h(
+								"div",
+								{ style: styles.statNote, "data-dshm-binding-connected": connected ? "1" : "0" },
+								connected ? T("binding.online") : T("binding.offline") + " · " + T("status.binding.waiting"),
+							),
+			);
+
+			const relayCell = h(
+				"div",
+				{ style: styles.stat, "data-dshm-status-cell": "relay" },
+				h("div", { style: styles.statKey }, T("status.relay")),
+				h(
+					"div",
+					{ style: styles.statValue },
+					h(StatusDot, { ready: deployed }),
+					h("span", { style: styles.statValueText }, tunnelLoaded ? (deployed ? T("status.relay.deployed") : T("status.relay.notDeployed")) : "—"),
+				),
+				h(
+					"div",
+					{ style: styles.statNote, title: deployed ? origin : undefined },
+					tunnelLoaded === false
+						? "—"
+						: deployed
+							? origin + (deployedAt === undefined || Number.isNaN(deployedAt) ? "" : " · " + relativeTime(deployedAt))
+							: T("status.relay.lanOnly"),
 				),
 			);
+
+			return h("div", { style: styles.statusGrid, "data-dshm-status-summary": "" }, serviceCell, bindingCell, relayCell);
 		}
 
  // AC-26/27: one neutral card per `status.notices[]` entry. 「知道了」 calls
@@ -966,15 +1075,19 @@ window.__ModuleLoader__.load({
 			if (list.length === 0) return null;
 			return h(
 				"div",
-				{ style: { display: "flex", flexDirection: "column", gap: "10px" }, "data-dshm-notices": String(list.length) },
+				{ style: { display: "flex", flexDirection: "column", gap: "12px" }, "data-dshm-notices": String(list.length) },
 				list.map((notice) => {
 					const kind = notice?.kind;
 					if (kind !== "rejected" && kind !== "migration") return null;
 					return h(
 						"div",
-						{ key: kind, style: { ...styles.noticeCard, ...(kind === "rejected" ? styles.noticeWarn : styles.noticeInfo) }, "data-dshm-notice": kind },
-						h("div", { style: styles.noticeTitle }, noticeTitle(notice)),
-						h("div", { style: styles.sub }, kind === "rejected" ? noticeRejectedBody(notice, bound) : noticeMigrationBody(notice, devices)),
+						{ key: kind, style: { ...styles.noticeRow, ...(kind === "rejected" ? styles.noticeWarn : styles.noticeInfo) }, "data-dshm-notice": kind },
+						h(
+							"div",
+							{ style: styles.noticeBody },
+							h("div", { style: styles.noticeTitle }, noticeTitle(notice)),
+							h("div", { style: styles.sub }, kind === "rejected" ? noticeRejectedBody(notice, bound) : noticeMigrationBody(notice, devices)),
+						),
 						h("div", { style: styles.noticeActions }, h(Button, { onClick: () => onAck(kind), disabled: busy, "data-dshm-notice-ack": kind }, T("notice.ack"))),
 					);
 				}),
@@ -1085,7 +1198,15 @@ window.__ModuleLoader__.load({
 		);
 		}
 
-		function RemoteRelayCard() {
+		// AC-14 / DD-13 / DD-15：远程中转卡。
+		// 已部署 = 三行只读值 + 折叠的「修改服务器配置」（内含服务器 / 端口 / 用户名 /
+		// 认证方式 / 私钥 / 高级选项）+ **折叠外可见**的「重新部署 / 升级」+ 脚注；
+		// 未部署 = 表单直接展开 + 主按钮「开始部署」+ 脚注。
+		// 行为与标识一律沿用：deployAdmin 的 env/start/status/confirm/cancel/tunnel.activate
+		// 调用点、`data-dshm-*`、部署结果与日志的内容结构都不动，只改容器与顺序。
+		function RemoteRelayCard(props) {
+			const onEnvRef = React.useRef(undefined);
+			onEnvRef.current = typeof props?.onEnv === "function" ? props.onEnv : undefined;
 			const [env, setEnv] = React.useState(undefined);
 			const [host, setHost] = React.useState("");
 			const [sshPort, setSshPort] = React.useState("22");
@@ -1094,6 +1215,7 @@ window.__ModuleLoader__.load({
 			const [keyName, setKeyName] = React.useState("");
 			const [keyText, setKeyText] = React.useState("");
 			const [password, setPassword] = React.useState("");
+			const [configOpen, setConfigOpen] = React.useState(false);
 			const [advancedOpen, setAdvancedOpen] = React.useState(false);
 			const [controlPort, setControlPort] = React.useState("");
 			const [bridgeRange, setBridgeRange] = React.useState("");
@@ -1116,6 +1238,7 @@ window.__ModuleLoader__.load({
 				try {
 					const data = await deployAdmin("env");
 					setEnv(data);
+					if (onEnvRef.current !== undefined) onEnvRef.current(data);
 				} catch (caught) {
 					setError(String(caught?.message ?? caught));
 				}
@@ -1125,7 +1248,7 @@ window.__ModuleLoader__.load({
 				loadEnv();
 			}, [loadEnv]);
 
- // Stream the deploy progress while one is active.
+			// Stream the deploy progress while one is active.
 			React.useEffect(() => {
 				if (deployId === undefined) return undefined;
 				let cancelled = false;
@@ -1141,7 +1264,7 @@ window.__ModuleLoader__.load({
 						}
 						if (data.active !== true) {
 							setBusy(false);
- // Stop polling once the deploy finished; a new deploy sets a new deployId.
+							// Stop polling once the deploy finished; a new deploy sets a new deployId.
 							if (timer !== undefined) clearInterval(timer);
 						}
 						if (data.error !== undefined) setError(String(data.error.message ?? data.error.code ?? T("deploy.errorFallback")) + (data.error.hint ? " — " + data.error.hint : ""));
@@ -1160,7 +1283,15 @@ window.__ModuleLoader__.load({
 				};
 			}, [deployId]);
 
- // Render the App "服务器配置" QR once the deploy produced one.
+			// 部署进入终态后重新读一次 env：顶部「远程中转」摘要与卡片形态（已部署 =
+			// 只读值 + 折叠表单）要在部署成功当刻就跟着变，不用重开页面。
+			React.useEffect(() => {
+				if (status === undefined || status.active === true) return undefined;
+				loadEnv();
+				return undefined;
+			}, [status, loadEnv]);
+
+			// Render the App "服务器配置" QR once the deploy produced one.
 			React.useEffect(() => {
 				if (status?.state !== "done" || status?.result?.appConfig === undefined || qr !== undefined) return;
 				setQr("loading");
@@ -1182,18 +1313,18 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-		// `options.updateAddress === true` is the AC-31 path: same form values and
-		// progress log, plus the `updateAddress` input flag so IMP-3 re-inits the
-		// server's public address (snapshot + restore on failure).
-		const startDeploy = async (options) => {
-			const withAddressUpdate = options?.updateAddress === true;
-			setError(undefined);
-			setLogs([]);
-			setStatus(undefined);
-			setQr(undefined);
-			setActivation(undefined);
-			setAddrOpen(false);
-			cursorRef.current = 0;
+			// `options.updateAddress === true` is the AC-31 path: same form values and
+			// progress log, plus the `updateAddress` input flag so IMP-3 re-inits the
+			// server's public address (snapshot + restore on failure).
+			const startDeploy = async (options) => {
+				const withAddressUpdate = options?.updateAddress === true;
+				setError(undefined);
+				setLogs([]);
+				setStatus(undefined);
+				setQr(undefined);
+				setActivation(undefined);
+				setAddrOpen(false);
+				cursorRef.current = 0;
 				if (host.trim().length === 0) {
 					setError(T("deploy.error.hostRequired"));
 					return;
@@ -1221,7 +1352,7 @@ window.__ModuleLoader__.load({
 						...(withAddressUpdate ? { updateAddress: true } : {}),
 					};
 					const data = await deployAdmin("start", { input });
- // Secrets must not linger in UI state once the host accepted them.
+					// Secrets must not linger in UI state once the host accepted them.
 					setPassword("");
 					setKeyText("");
 					setKeyName("");
@@ -1248,7 +1379,7 @@ window.__ModuleLoader__.load({
 				}
 			};
 
- // M2b-1: activate the tunnel in-process after deploy (no plugin reload).
+			// M2b-1: activate the tunnel in-process after deploy (no plugin reload).
 			const activateTunnelNow = async () => {
 				setActivating(true);
 				setError(undefined);
@@ -1266,6 +1397,7 @@ window.__ModuleLoader__.load({
 			};
 
 			const currentTunnel = env?.tunnel;
+			const deployed = currentTunnel?.configured === true;
 			const active = status?.active === true;
 			const done = status?.state === "done";
 			// DEF-024: the address note must also exist in the failed state. Its engine
@@ -1277,190 +1409,237 @@ window.__ModuleLoader__.load({
 			const result = status?.result;
 			const sshMissing = env !== undefined && env.sshAvailable !== true;
 			const assetsMissing = env !== undefined && Array.isArray(env.assets?.targets) && env.assets.targets.length === 0;
+			const origin = typeof currentTunnel?.controlOrigin === "string" ? currentTunnel.controlOrigin : "";
+			const pin = typeof currentTunnel?.pin === "string" ? currentTunnel.pin : "";
+			const pinShort = pin.length > 16 ? pin.slice(0, 16) + "…" : pin;
+			const deployedAt = typeof currentTunnel?.deployedAt === "string" ? Date.parse(currentTunnel.deployedAt) : undefined;
+			const deployedAtLabel = deployedAt === undefined || Number.isNaN(deployedAt) ? "—" : relativeTime(deployedAt);
+			const deployLabel = busy || active ? T("relay.button.deploying") : done || deployed ? T("relay.button.redeploy") : T("relay.button.deploy");
+
+			const renderField = (labelText, control, flex) =>
+				h("label", { style: { ...styles.field, ...(flex === undefined ? {} : { flex }) } }, h("span", { style: styles.fieldLabel }, labelText), control);
+
+			const renderForm = () =>
+				h(
+					"div",
+					{ style: styles.relayForm, "data-dshm-relay-form": "" },
+					h(
+						"div",
+						{ style: styles.fieldRow },
+						renderField(
+							T("relay.field.host"),
+							h("input", { style: styles.input, value: host, placeholder: T("relay.placeholder.host"), disabled: busy || active, onChange: (event) => setHost(event.target.value) }),
+							"1 1 240px",
+						),
+						renderField(
+							T("relay.field.sshPort"),
+							h("input", { style: styles.input, value: sshPort, placeholder: "22", disabled: busy || active, onChange: (event) => setSshPort(event.target.value) }),
+							"0 1 96px",
+						),
+						renderField(
+							T("relay.field.user"),
+							h("input", { style: styles.input, value: user, placeholder: "root", disabled: busy || active, onChange: (event) => setUser(event.target.value) }),
+							"0 1 120px",
+						),
+					),
+					h(
+						"div",
+						{ style: styles.fieldRow },
+						renderField(
+							T("relay.field.auth"),
+							h(
+								"select",
+								{ style: styles.input, value: authMode, disabled: busy || active, onChange: (event) => setAuthMode(event.target.value) },
+								h("option", { value: "key" }, T("relay.auth.key")),
+								h("option", { value: "password" }, T("relay.auth.password")),
+							),
+							"0 1 160px",
+						),
+						authMode === "key"
+							? h(
+									"div",
+									{ style: { ...styles.field, flex: "1 1 200px" }, "data-dshm-auth-key": "" },
+									h("span", { style: styles.fieldLabel }, "\u00a0"),
+									h(
+										"label",
+										{ style: { ...styles.button, ...(busy || active ? styles.buttonDisabled : {}) }, title: T("relay.chooseKey") },
+										keyName.length > 0 ? T("relay.keySelected", { name: keyName }) : T("relay.chooseKey"),
+										h("input", { type: "file", style: { display: "none" }, disabled: busy || active, onChange: pickKeyFile }),
+									),
+								)
+							: h(
+									"div",
+									{ style: { ...styles.field, flex: "1 1 200px" }, "data-dshm-auth-password": "" },
+									h("span", { style: styles.fieldLabel }, "\u00a0"),
+									h("input", { style: styles.input, type: "password", value: password, placeholder: T("relay.placeholder.password"), disabled: busy || active, onChange: (event) => setPassword(event.target.value) }),
+								),
+					),
+					h(
+						"details",
+						{ style: styles.fold, open: advancedOpen, onToggle: (event) => setAdvancedOpen(event.target.open === true), "data-dshm-relay-advanced": "" },
+						h(
+							"summary",
+							{ style: styles.disclosure },
+							h("span", { style: { ...styles.chevron, transform: advancedOpen ? "rotate(90deg)" : "none" } }, "›"),
+							T("relay.advanced"),
+						),
+						h(
+							"div",
+							{ style: styles.formGrid },
+							renderField(
+								T("relay.field.controlPort"),
+								h("input", { style: styles.input, value: controlPort, placeholder: T("relay.placeholder.auto"), disabled: busy || active, onChange: (event) => setControlPort(event.target.value) }),
+							),
+							renderField(
+								T("relay.field.bridgeRange"),
+								h("input", { style: styles.input, value: bridgeRange, placeholder: T("relay.placeholder.bridgeRange"), disabled: busy || active, onChange: (event) => setBridgeRange(event.target.value) }),
+							),
+							renderField(
+								T("relay.field.installDir"),
+								h("input", { style: styles.input, value: installDir, placeholder: "/usr/local/bin", disabled: busy || active, onChange: (event) => setInstallDir(event.target.value) }),
+							),
+							h(
+								"label",
+								{ style: styles.checkRow },
+								h("input", { type: "checkbox", checked: forceReinstall, disabled: busy || active, onChange: (event) => setForceReinstall(event.target.checked) }),
+								T("relay.forceReinstall"),
+							),
+						),
+					),
+				);
+
+			const banners = [
+				sshMissing ? h("div", { key: "ssh", style: styles.banner }, T("relay.sshMissing")) : null,
+				assetsMissing ? h("div", { key: "assets", style: styles.banner }, T("relay.assetsMissing")) : null,
+				error !== undefined ? h("div", { key: "error", style: styles.banner }, T("deploy.errorBanner", { message: error })) : null,
+			].filter((node) => node !== null);
 
 			return h(
 				"div",
 				{ style: styles.card, "data-dshm-remote-relay-card": "" },
 				h(
 					"div",
-					{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-					h("span", { style: { fontWeight: 600 } }, T("relay.title")),
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("relay.title")),
 					h(
 						"span",
-						{ style: styles.sub },
-						currentTunnel?.configured === true
-							? T("relay.deployed", { origin: String(currentTunnel.controlOrigin ?? "") }) + (env?.runtimeTunnel?.state ? T("relay.runtimeTunnel", { state: String(env.runtimeTunnel.state) }) : "")
-							: T("relay.subtitle"),
-					),
-				),
-				sshMissing ? h("div", { style: styles.banner }, T("relay.sshMissing")) : null,
-				assetsMissing ? h("div", { style: styles.banner }, T("relay.assetsMissing")) : null,
-				error !== undefined ? h("div", { style: styles.banner }, T("deploy.errorBanner", { message: error })) : null,
-				currentTunnel?.configured === true && status === undefined
-					? h(
-							"div",
-							{ style: styles.hintList },
-							T("relay.currentServer", { origin: String(currentTunnel.controlOrigin ?? "—"), pin: String(currentTunnel.pin ?? "").slice(0, 16) }),
-							currentTunnel.deployedAt ? T("relay.deployedAt", { time: relativeTime(Date.parse(currentTunnel.deployedAt)) }) : "",
-							" · " + T("relay.subtitle"),
-						)
-					: null,
-				h(
-					"div",
-					null,
-					h("span", { style: styles.fieldLabel }, T("relay.field.host")),
-					h(
-						"div",
-						{ style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-						h("input", { style: styles.input, value: host, placeholder: T("relay.placeholder.host"), disabled: busy || active, onChange: (event) => setHost(event.target.value) }),
-						h("input", { style: { ...styles.input, flex: "0 0 88px" }, value: sshPort, placeholder: "22", disabled: busy || active, onChange: (event) => setSshPort(event.target.value) }),
-						h("input", { style: { ...styles.input, flex: "0 0 110px" }, value: user, placeholder: "root", disabled: busy || active, onChange: (event) => setUser(event.target.value) }),
+						{ style: styles.cardSub },
+						deployed
+							? T("relay.sub.deployed") + (env?.runtimeTunnel?.state ? T("relay.runtimeTunnel", { state: String(env.runtimeTunnel.state) }) : "")
+							: T("relay.sub.use"),
 					),
 				),
 				h(
 					"div",
-					null,
-					h("span", { style: styles.fieldLabel }, T("relay.field.auth")),
-					h(
-						"div",
-						{ style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
-						h(
-							"select",
-							{ style: { ...styles.input, flex: "0 0 130px" }, value: authMode, disabled: busy || active, onChange: (event) => setAuthMode(event.target.value) },
-							h("option", { value: "key" }, T("relay.auth.key")),
-							h("option", { value: "password" }, T("relay.auth.password")),
-						),
-						authMode === "key"
-							? h(
-									"label",
-									{ style: { ...styles.button, display: "inline-flex", alignItems: "center", gap: "6px" } },
-									keyName.length > 0 ? T("relay.keySelected", { name: keyName }) : T("relay.chooseKey"),
-									h("input", { type: "file", style: { display: "none" }, disabled: busy || active, onChange: pickKeyFile }),
-								)
-							: h("input", { style: styles.input, type: "password", value: password, placeholder: T("relay.placeholder.password"), disabled: busy || active, onChange: (event) => setPassword(event.target.value) }),
-					),
-				),
-				h(
-					"details",
-					{ style: { marginTop: "8px" }, open: advancedOpen, onToggle: (event) => setAdvancedOpen(event.target.open) },
-					h("summary", { style: { ...styles.sub, cursor: "pointer" } }, T("relay.advanced")),
-					h(
-						"div",
-						{ style: styles.formGrid },
-						h(
-							"label",
-							null,
-							h("span", { style: styles.fieldLabel }, T("relay.field.controlPort")),
-							h("input", { style: styles.input, value: controlPort, placeholder: T("relay.placeholder.auto"), disabled: busy || active, onChange: (event) => setControlPort(event.target.value) }),
-						),
-						h(
-							"label",
-							null,
-							h("span", { style: styles.fieldLabel }, T("relay.field.bridgeRange")),
-							h("input", { style: styles.input, value: bridgeRange, placeholder: T("relay.placeholder.bridgeRange"), disabled: busy || active, onChange: (event) => setBridgeRange(event.target.value) }),
-						),
-						h(
-							"label",
-							null,
-							h("span", { style: styles.fieldLabel }, T("relay.field.installDir")),
-							h("input", { style: styles.input, value: installDir, placeholder: "/usr/local/bin", disabled: busy || active, onChange: (event) => setInstallDir(event.target.value) }),
-						),
-						h(
-							"label",
-							{ style: { display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", opacity: 0.75 } },
-							h("input", { type: "checkbox", checked: forceReinstall, disabled: busy || active, onChange: (event) => setForceReinstall(event.target.checked) }),
-							T("relay.forceReinstall"),
-						),
-					),
-				),
-				h(
-					"div",
-					{ style: { display: "flex", gap: "8px", marginTop: "10px", flexWrap: "wrap" } },
-					h(Button, { variant: "primary", onClick: () => startDeploy(), disabled: busy || active }, busy || active ? T("relay.button.deploying") : done || currentTunnel?.configured === true ? T("relay.button.redeploy") : T("relay.button.deploy")),
-					active ? h(Button, { onClick: cancelDeploy }, T("common.cancel")) : null,
-					env?.busy === true ? h("span", { style: styles.sub }, T("relay.otherDeployRunning")) : null,
-				),
-				// AC-30/31: the address note sits right under the deploy button, before
-				// the step log (prototype dDeployPage: form card → addrNote → log → result).
-				// DEF-024: also mounted in the failed state (see `failed` above); without an
-				// addressNote the box renders nothing, so plain failures stay as they were.
-				(done || failed) && result !== undefined ? h(AddressNoteBox, { note: result.addressNote, failed, disabled: busy || active, onConfirmUpdate: () => startDeploy({ updateAddress: true }) }) : null,
-				h(DeployStepList, { steps: status?.steps }),
-				status?.prompt?.kind === "host-fingerprint"
-					? h(
-							"div",
-							{ style: styles.promptBox, "data-dshm-deploy-fingerprint": String(status.prompt.fingerprint ?? "") },
-							h("div", { style: { fontWeight: 600 } }, status.prompt.mismatch === true ? T("relay.fingerprint.mismatch") : T("relay.fingerprint.first")),
-							h("div", { style: styles.mono }, String(status.prompt.keyType ?? "") + " " + String(status.prompt.fingerprint ?? "")),
-							h("div", { style: styles.sub }, T("relay.fingerprint.hint")),
-							h(
+					{ style: styles.cardBody },
+					...banners,
+					deployed
+						? h(
 								"div",
-								{ style: { display: "flex", gap: "8px" } },
-								h(Button, { variant: "primary", onClick: confirmFingerprint }, T("relay.fingerprint.confirm")),
-								h(Button, { onClick: cancelDeploy }, T("common.cancel")),
-							),
-						)
-					: null,
-				logs.length > 0 || active ? h(DeployLog, { lines: logs }) : null,
-				// Mounted on `result` (engine writes it at the terminal points only:
-				// success / dryRun / `fail()` → attachResultSummary), NOT on `done`:
-				// a restored address update ends in `state:"failed"` with a result, and
-				// the 「已恢复原地址」 card is the conclusion the user must see (DEF-021).
-				// The generic 「部署错误」 banner above stays (its hint points at the log
-				// below it); this card takes the prototype's result slot after the log.
-				result !== undefined ? h(AddressUpdateResultBox, { update: result.addressUpdate }) : null,
-				done && result !== undefined
-					? h(
-							"div",
-						{ style: styles.successBox, "data-dshm-deploy-result": String(result.kind ?? result.mode ?? "") },
-						h("div", { style: { fontWeight: 600 } }, deployResultHeadline(result)),
-						result.kind === "upgrade" && result.serverVersion ? h("div", { style: { ...styles.mono, marginTop: "4px" }, "data-dshm-deploy-upgrade-from": String(result.serverVersion) }, T("relay.result.previousVersion", { version: String(result.serverVersion) })) : null,
-						deployResultSubtitle(result) === undefined ? null : h("div", { style: styles.resultSubtitle }, deployResultSubtitle(result)),
-							h("div", { style: { ...styles.mono, marginTop: "4px" } }, T("relay.result.controlOrigin", { origin: String(result.controlOrigin ?? "") })),
-							h("div", { style: styles.mono }, T("relay.result.pin", { pin: String(result.pin ?? "") })),
-							h(
-								"div",
-								{ style: { ...styles.mono, marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-								T("relay.result.appConfig"),
-								h(CopyValue, { value: String(result.appConfig ?? "—"), text: result.appConfig }),
-								qr === "loading" ? h("span", { style: styles.sub }, T("relay.qr.generating")) : qr === "unavailable" ? h("span", { style: styles.sub }, T("relay.qr.unavailable")) : null,
-							),
-							qr !== undefined && qr !== "loading" && qr !== "unavailable" ? h("img", { src: qr, alt: T("relay.qr.alt"), style: { ...styles.qrImg, width: "150px", height: "150px", marginTop: "8px" } }) : null,
-							h("div", { style: styles.hintList }, T("relay.result.tunnelWritten", { file: String(result.tunnelStateFile ?? "—"), secret: String(result.secretFile ?? "—") })),
-							(() => {
-								const view = activation ?? result.tunnelActivation;
-								if (view?.ok === true) {
-									return h(
-										"div",
-										{ style: { ...styles.hintList, color: "color-mix(in srgb, #30a46c 85%, currentColor)" } },
-										T("tunnel.activated") + (view.origin ? T("tunnel.activatedOrigin", { origin: String(view.origin) }) : "") + (view.port ? T("tunnel.activatedPort", { port: String(view.port) }) : "") + (view.unchanged === true ? T("tunnel.activatedUnchanged") : "") + T("tunnel.activatedHint"),
-									);
-								}
-								if (env?.canActivate === true) {
-									return h(
-										"div",
-										{ style: styles.promptBox },
-										h("div", { style: { fontWeight: 600 } }, T("tunnel.notActivated")),
-										view?.error ? h("div", { style: styles.sub }, String(view.error)) : h("div", { style: styles.sub }, T("tunnel.notActivatedHint")),
-										view?.rolledBack === true ? h("div", { style: styles.sub }, T("tunnel.rolledBack")) : null,
-										h("div", { style: { display: "flex", gap: "8px" } }, h(Button, { variant: "primary", onClick: activateTunnelNow, disabled: activating }, activating ? T("tunnel.activating") : view === undefined ? T("tunnel.activate") : T("tunnel.retry"))),
-									);
-								}
-								return h("div", { style: styles.hintList }, T("tunnel.noActivation"));
-							})(),
-							h(
+								{ "data-dshm-relay-values": "" },
+								h(Row, { label: T("relay.row.server"), mono: true, first: true }, origin.length > 0 ? origin : "—"),
+								h(Row, { label: T("relay.row.pin"), mono: true }, pin.length > 0 ? h(CopyValue, { value: pinShort, text: pin }) : "—"),
+								h(Row, { label: T("relay.row.deployedAt") }, deployedAtLabel),
+							)
+						: null,
+					deployed
+						? h(
 								"details",
-								{ style: { marginTop: "6px" } },
-								h("summary", { style: { ...styles.sub, cursor: "pointer" } }, T("tunnel.manualSnippet")),
-								h("pre", { style: { ...styles.mono, whiteSpace: "pre-wrap", margin: "6px 0 0" } }, String(result.profileSnippet ?? "")),
-							),
-							result.nonDestructive !== null && result.nonDestructive !== undefined && result.nonDestructive.ok !== true ? h("div", { style: styles.hintList }, T("tunnel.diff", { diff: JSON.stringify(result.nonDestructive) })) : null,
-						)
-					: null,
-				h(
-					"div",
-					{ style: { ...styles.sub, marginTop: "8px" } },
-					T("relay.deployHint"),
+								{ style: styles.fold, open: configOpen, onToggle: (event) => setConfigOpen(event.target.open === true), "data-dshm-relay-config-fold": "" },
+								h(
+									"summary",
+									{ style: styles.disclosure },
+									h("span", { style: { ...styles.chevron, transform: configOpen ? "rotate(90deg)" : "none" } }, "›"),
+									T("relay.fold.config"),
+								),
+								h("div", { style: { marginTop: "12px", minWidth: 0 } }, renderForm()),
+							)
+						: h("div", { style: { minWidth: 0 } }, renderForm()),
+					h(
+						"div",
+						{ style: styles.actions },
+						h(Button, { variant: "primary", style: styles.buttonStretch, onClick: () => startDeploy(), disabled: busy || active, "data-dshm-deploy-start": "" }, deployLabel),
+						active ? h(Button, { onClick: cancelDeploy }, T("common.cancel")) : null,
+						env?.busy === true ? h("span", { style: styles.sub }, T("relay.otherDeployRunning")) : null,
+					),
+					// AC-30/31: the address note sits right under the deploy button, before
+					// the step log (prototype dDeployPage: form card → addrNote → log → result).
+					// DEF-024: also mounted in the failed state (see `failed` above); without an
+					// addressNote the box renders nothing, so plain failures stay as they were.
+					(done || failed) && result !== undefined ? h(AddressNoteBox, { note: result.addressNote, failed, disabled: busy || active, onConfirmUpdate: () => startDeploy({ updateAddress: true }) }) : null,
+					h(DeployStepList, { steps: status?.steps }),
+					status?.prompt?.kind === "host-fingerprint"
+						? h(
+								"div",
+								{ style: styles.promptBox, "data-dshm-deploy-fingerprint": String(status.prompt.fingerprint ?? "") },
+								h("div", { style: { fontWeight: 600 } }, status.prompt.mismatch === true ? T("relay.fingerprint.mismatch") : T("relay.fingerprint.first")),
+								h("div", { style: styles.mono }, String(status.prompt.keyType ?? "") + " " + String(status.prompt.fingerprint ?? "")),
+								h("div", { style: styles.sub }, T("relay.fingerprint.hint")),
+								h(
+									"div",
+									{ style: { display: "flex", gap: "12px" } },
+									h(Button, { variant: "primary", onClick: confirmFingerprint }, T("relay.fingerprint.confirm")),
+									h(Button, { onClick: cancelDeploy }, T("common.cancel")),
+								),
+							)
+						: null,
+					logs.length > 0 || active ? h(DeployLog, { lines: logs }) : null,
+					// Mounted on `result` (engine writes it at the terminal points only:
+					// success / dryRun / `fail()` → attachResultSummary), NOT on `done`:
+					// a restored address update ends in `state:"failed"` with a result, and
+					// the 「已恢复原地址」 card is the conclusion the user must see (DEF-021).
+					// The generic 「部署错误」 banner above stays (its hint points at the log
+					// below it); this card takes the prototype's result slot after the log.
+					result !== undefined ? h(AddressUpdateResultBox, { update: result.addressUpdate }) : null,
+					done && result !== undefined
+						? h(
+								"div",
+								{ style: styles.successBox, "data-dshm-deploy-result": String(result.kind ?? result.mode ?? "") },
+								h("div", { style: { fontWeight: 600 } }, deployResultHeadline(result)),
+								result.kind === "upgrade" && result.serverVersion ? h("div", { style: { ...styles.mono, marginTop: "4px" }, "data-dshm-deploy-upgrade-from": String(result.serverVersion) }, T("relay.result.previousVersion", { version: String(result.serverVersion) })) : null,
+								deployResultSubtitle(result) === undefined ? null : h("div", { style: styles.resultSubtitle }, deployResultSubtitle(result)),
+								h("div", { style: { ...styles.mono, marginTop: "4px" } }, T("relay.result.controlOrigin", { origin: String(result.controlOrigin ?? "") })),
+								h("div", { style: styles.mono }, T("relay.result.pin", { pin: String(result.pin ?? "") })),
+								h(
+									"div",
+									{ style: { ...styles.mono, marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+									T("relay.result.appConfig"),
+									h(CopyValue, { value: String(result.appConfig ?? "—"), text: result.appConfig }),
+									qr === "loading" ? h("span", { style: styles.sub }, T("relay.qr.generating")) : qr === "unavailable" ? h("span", { style: styles.sub }, T("relay.qr.unavailable")) : null,
+								),
+								qr !== undefined && qr !== "loading" && qr !== "unavailable" ? h("img", { src: qr, alt: T("relay.qr.alt"), style: { ...styles.qrImg, width: "150px", height: "150px", marginTop: "8px" } }) : null,
+								h("div", { style: styles.hintList }, T("relay.result.tunnelWritten", { file: String(result.tunnelStateFile ?? "—"), secret: String(result.secretFile ?? "—") })),
+								(() => {
+									const view = activation ?? result.tunnelActivation;
+									if (view?.ok === true) {
+										return h(
+											"div",
+											{ style: { ...styles.hintList, color: "color-mix(in srgb, #30a46c 85%, currentColor)" } },
+											T("tunnel.activated") + (view.origin ? T("tunnel.activatedOrigin", { origin: String(view.origin) }) : "") + (view.port ? T("tunnel.activatedPort", { port: String(view.port) }) : "") + (view.unchanged === true ? T("tunnel.activatedUnchanged") : "") + T("tunnel.activatedHint"),
+										);
+									}
+									if (env?.canActivate === true) {
+										return h(
+											"div",
+											{ style: styles.promptBox },
+											h("div", { style: { fontWeight: 600 } }, T("tunnel.notActivated")),
+											view?.error ? h("div", { style: styles.sub }, String(view.error)) : h("div", { style: styles.sub }, T("tunnel.notActivatedHint")),
+											view?.rolledBack === true ? h("div", { style: styles.sub }, T("tunnel.rolledBack")) : null,
+											h("div", { style: { display: "flex", gap: "12px" } }, h(Button, { variant: "primary", onClick: activateTunnelNow, disabled: activating }, activating ? T("tunnel.activating") : view === undefined ? T("tunnel.activate") : T("tunnel.retry"))),
+										);
+									}
+									return h("div", { style: styles.hintList }, T("tunnel.noActivation"));
+								})(),
+								h(
+									"details",
+									{ style: { marginTop: "8px" } },
+									h("summary", { style: styles.addrSummary }, T("tunnel.manualSnippet")),
+									h("pre", { style: { ...styles.mono, whiteSpace: "pre-wrap", margin: "8px 0 0" } }, String(result.profileSnippet ?? "")),
+								),
+								result.nonDestructive !== null && result.nonDestructive !== undefined && result.nonDestructive.ok !== true ? h("div", { style: styles.hintList }, T("tunnel.diff", { diff: JSON.stringify(result.nonDestructive) })) : null,
+							)
+						: null,
+					h("p", { style: styles.footnote }, deployed ? T("relay.subtitle") : T("relay.deployHint")),
 				),
 			);
 		}
@@ -1475,6 +1654,10 @@ window.__ModuleLoader__.load({
 			const [now, setNow] = React.useState(Date.now());
 			const [showAudit, setShowAudit] = React.useState(false);
 			const [confirmRevoke, setConfirmRevoke] = React.useState(undefined);
+			// AC-13/DD-13: 顶部「远程中转」摘要格的状态来自 RemoteRelayCard 读到的
+			// deploy env（tunnel.configured / controlOrigin / deployedAt），不在面板里
+			// 再发一次同一请求。
+			const [relayEnv, setRelayEnv] = React.useState(undefined);
  // P3/D6: fullscreen enlarged QR (the 186px inline code is too dense for
  // some phone cameras to resolve — see D6).
 			const [qrZoom, setQrZoom] = React.useState(false);
@@ -1758,88 +1941,73 @@ window.__ModuleLoader__.load({
 			const ready = status?.ready === true;
 			const contract = status?.contract;
 			const tls = status?.tls ?? {};
-			const apns = status?.apns ?? {};
 
-			return h(
+			const copyPairingLink = async () => {
+				try {
+					await navigator.clipboard.writeText(String(pairing?.payloadText ?? ""));
+				} catch {
+					/* clipboard unavailable */
+				}
+			};
+
+			// 4. 配对主操作并排：配对码卡 + 扫码卡。两卡 stretch 等高，动作行压在卡底
+			//    （同一水平线），并列按钮 flex: 1 1 0 等宽；控件与说明间距 12。
+			const pairCodeCard = h(
 				"div",
-				{ style: styles.panel, "data-dshm-panel": "dsh-m-link" },
+				{ style: styles.pairCard, "data-dshm-pair-code-card": "" },
 				h(
 					"div",
-					null,
-					h("h2", { style: styles.h2 }, T("panel.title")),
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("pair.code.title")),
 					h(
-						"p",
-						{ style: styles.sub },
-						ready
-							? T("panel.subtitle")
-							: T("panel.notReady"),
-					),
-				),
-				h(BindingStatusCard, { bound: status?.pairing?.bound, loaded: status !== undefined }),				h(NoticeCards, { notices: status?.notices, bound: status?.pairing?.bound, devices, busy, onAck: ackNotice }),				error !== undefined
-					? h("div", { style: styles.banner }, T("panel.statusError", { message: error }))
-					: null,
-				contract !== undefined && contract?.ok === false
-					? h(
-							"div",
-							{ style: styles.banner },
-							h("strong", null, T("panel.incompatible")),
-							h("div", null, String(contract.error ?? T("panel.contractFailed"))),
-							h("div", { style: { opacity: 0.7, marginTop: "4px" } }, T("panel.contractHint")),
-						)
-					: null,
-				h(
-					"div",
-					{ style: styles.card },
-					h(
-						"div",
-						{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-						h("span", { style: { fontWeight: 600 } }, h(StatusDot, { ready, contract, started: status?.started }), ready ? T("panel.online") : T("panel.offline")),
-						h("span", { style: styles.sub }, T("panel.versionPort", { version: String(status?.version ?? "…"), port: String(tls.port ?? "—") })),
+						"span",
+						{ style: styles.cardSub },
+						pairCode?.locked === true ? T("pair.code.locked") : codeValue ? T("pair.code.enterHint") : T("pair.code.generating"),
 					),
 				),
 				h(
 					"div",
-					{ style: styles.card, "data-dshm-pair-code-card": "" },
+					{ style: styles.pairBody },
 					h(
-						"div",
-						{ style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
-						h("span", { style: { fontWeight: 600 } }, T("pair.code.title")),
-						h(
-							"span",
-							{ style: styles.sub },
-							pairCode?.locked === true ? T("pair.code.locked") : codeValue ? T("pair.code.enterHint") : T("pair.code.generating"),
-						),
-					),
-					h(
-						"div",
-						{ style: styles.pairCodeRow },
-						h(
-							"span",
-							{
-								style: codeExpired || codeValue === "" ? { ...styles.pairCodeDigits, ...styles.pairCodeExpired } : styles.pairCodeDigits,
-								"data-dshm-pair-code": codeValue,
-								"data-dshm-pair-code-expires": codeExpiresAt === undefined ? undefined : String(codeExpiresAt),
-							},
-							codeGrouped,
-						),
-						h(Button, { onClick: refreshCode, disabled: busy, variant: "primary" }, T("pair.code.refresh")),
+						"span",
+						{
+							style: codeExpired || codeValue === "" ? { ...styles.pairCodeDigits, ...styles.pairCodeExpired } : styles.pairCodeDigits,
+							"data-dshm-pair-code": codeValue,
+							"data-dshm-pair-code-expires": codeExpiresAt === undefined ? undefined : String(codeExpiresAt),
+						},
+						codeGrouped,
 					),
 					h("div", { style: styles.progressTrack }, h("div", { style: styles.progressFill(codePercent, pairCode?.locked === true ? "#e5484d" : "#30a46c") })),
 					h(
 						"div",
-						{ style: { ...styles.sub, display: "flex", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" } },
+						{ style: styles.progressMeta },
 						h("span", null, codeExpired ? T("pair.code.expiredRefreshing") : codeValue ? T("pair.code.remaining", { seconds: String(Math.ceil(codeRemainingMs / 1000)) }) : "—"),
 						h("span", null, T("pair.code.attempts", { max: String(pairCode?.maxAttempts ?? 5), left: String(pairCode?.attemptsLeft ?? "—") })),
 					),
-					h("div", { style: { ...styles.sub, marginTop: "2px" } }, T("pair.code.hint")),
+					h("p", { style: styles.pairHint }, T("pair.code.hint")),
+					h("div", { style: styles.pairActions }, h(Button, { variant: "primary", style: styles.buttonStretch, onClick: refreshCode, disabled: busy }, T("pair.code.refresh"))),
 				),
-				h(RemoteRelayCard, null),
+			);
+
+			const qrCard = h(
+				"div",
+				{ style: styles.pairCard, "data-dshm-qr-card": "" },
 				h(
 					"div",
-					{ style: styles.grid },
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("pair.qr.title")),
+					h(
+						"span",
+						{ style: styles.cardSub },
+						secondsLeft > 0 ? T("pair.qr.remaining", { seconds: String(secondsLeft) }) : ready ? T("pair.qr.expired") : "—",
+					),
+				),
+				h(
+					"div",
+					{ style: styles.pairBody },
 					h(
 						"div",
-						{ style: { ...styles.card, ...styles.qrBox } },
+						{ style: styles.qrStage },
 						pairing?.qr?.ok === true
 							? h(
 									"button",
@@ -1854,179 +2022,203 @@ window.__ModuleLoader__.load({
 									h("img", { src: pairing.qr.dataUrl, style: styles.qrImg, alt: T("pair.qr.alt"), "data-dshm-qr": "pair" }),
 								)
 							: h("div", { style: styles.qrPlaceholder }, pairing?.qr?.error ? T("pair.qr.error", { message: pairing.qr.error }) : T("pair.qr.generating")),
-						secondsLeft > 0
-							? h("div", { style: styles.sub }, T("pair.qr.expiresIn", { seconds: String(secondsLeft) }) + (pairing?.qr?.ok === true ? T("pair.qr.clickToZoom") : ""))
-							: h("div", { style: styles.sub }, ready ? T("pair.qr.expired") : "—"),
-						h("div", { style: { display: "flex", gap: "8px" } },
-							h(Button, { onClick: refreshPairing, disabled: busy, variant: "primary" }, T("pair.qr.refresh")),
-							h(Button, {
-								onClick: async () => {
-									try {
-										await navigator.clipboard.writeText(String(pairing?.payloadText ?? ""));
-									} catch {
- /* ignore */
-									}
-								},
-							}, T("pair.copy")),
-						),
-						h("div", { style: { ...styles.sub, textAlign: "center" } }, T("pair.qr.note")),
+					),
+					h("p", { style: styles.pairHint }, T("pair.qr.zoomNote")),
+					h(
+						"div",
+						{ style: styles.pairActions },
+						h(Button, { variant: "primary", style: styles.buttonStretch, onClick: refreshPairing, disabled: busy }, T("pair.qr.refresh")),
+						h(Button, { style: styles.buttonStretch, onClick: copyPairingLink }, T("pair.copy")),
+					),
+				),
+			);
+
+			// 6. 连接信息：两列可换行 flex（`flex: 1 1 240px`，窄宽度自动退单列）；
+			//    标签列 104、值左对齐等宽。第三行「叶证书 SHA-256」是轮换叶子证书后的
+			//    可见反馈锚点，不得删除。
+			const connCard = h(
+				"div",
+				{ style: styles.card, "data-dshm-connection-card": "" },
+				h(
+					"div",
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("conn.title")),
+					h("span", { style: styles.cardSub }, T("conn.subtitleLocal")),
+				),
+				h(
+					"div",
+					{ style: styles.cardBody },
+					h(
+						"div",
+						{ style: styles.infoCols },
+						h(Row, { label: T("conn.listenAddress"), mono: true, first: true, column: true }, (tls.bindHost ?? "—") + ":" + String(tls.port ?? "—")),
+						// 两列布局下值列约 145px：CA pin 用更短的首尾（完整值点一下即复制），
+						// 避免长串在窄宿主上只剩一个字符换行。
+						h(Row, { label: T("conn.caFingerprint"), mono: true, first: true, column: true }, h(CopyValue, { value: shortenFingerprint(tls.caPin, 13, 5), text: tls.caPin })),
+						h(Row, { label: T("conn.leafSha"), mono: true, first: true, column: true }, h(CopyValue, { value: shortenFingerprint(tls.leafFingerprint256), text: tls.leafFingerprint256 })),
+					),
+				),
+			);
+
+			// 7. 本地数据：设备登记 / 证书目录两行 + 运维四键（同一行等宽）+ 脚注 +
+			//    「查看审计 / 收起审计」与审计块（数据源与现有轮询一致）。
+			const localCard = h(
+				"div",
+				{ style: styles.card, "data-dshm-local-data-card": "" },
+				h(
+					"div",
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("localData.title")),
+					h("button", { type: "button", style: styles.linkButton, onClick: () => setShowAudit(!showAudit) }, showAudit ? T("localData.hideAudit") : T("localData.showAudit")),
+				),
+				h(
+					"div",
+					{ style: styles.cardBody },
+					h(
+						"div",
+						null,
+						h(Row, { label: T("localData.deviceRegistry"), first: true, mono: true }, String(status?.dataDir ?? "—") + "/devices.json"),
+						h(Row, { label: T("localData.certDir"), mono: true }, "plugin-data/dsh-m-link/tls"),
 					),
 					h(
 						"div",
-						{ style: styles.grow },
+						{ style: styles.opsRow },
+						h("span", { style: styles.opsLabel }, T("localData.ops")),
 						h(
 							"div",
-							{ style: styles.card },
-							h("div", { style: { ...styles.label, marginBottom: "4px" } }, T("conn.title")),
-							h(Row, { label: T("conn.listenAddress"), first: true }, h("span", { style: styles.mono }, (tls.bindHost ?? "—") + ":" + String(tls.port ?? "—"))),
-							h(Row, { label: T("conn.caFingerprint"), mono: true }, h(CopyValue, { value: shortenFingerprint(tls.caPin), text: tls.caPin })),
-							h(Row, { label: T("conn.leafSha"), mono: true }, h(CopyValue, { value: shortenFingerprint(tls.leafFingerprint256), text: tls.leafFingerprint256 })),
-							h(Row, { label: T("conn.leafExpiry") }, String(tls.leafNotAfter ?? "—")),
+							{ style: styles.opsButtons, "data-dshm-ops-buttons": "" },
+							h(Button, { style: styles.buttonStretch, onClick: rotateLeaf, disabled: busy, title: T("cert.rotateLeafTitle") }, T("cert.rotateLeaf")),
+							h(Button, { style: styles.buttonStretch, variant: "danger", onClick: rotateCa, disabled: busy, title: T("cert.rotateCaTitle") }, T("cert.rotateCa")),
+							h(Button, { style: styles.buttonStretch, onClick: sendTestNotification, disabled: busy, title: T("apns.testTitle") }, T("apns.test")),
 							h(
-								Row,
-								{ label: T("conn.phoneOrigin") },
-								(status?.deviceEndpoints ?? status?.endpoints ?? []).map((endpoint) => endpoint.url).join(" · ") || "—",
-							),
-							(() => {
-								const deviceUrls = (status?.deviceEndpoints ?? []).map((endpoint) => endpoint.url);
-								const localOnly = (status?.endpoints ?? []).map((endpoint) => endpoint.url).filter((url) => !deviceUrls.includes(url));
-								return localOnly.length === 0
-									? null
-									: h(Row, { label: T("conn.localOrigin") }, localOnly.join(" · "));
-							})(),
-							(() => {
-								const tunnel = status?.tunnel;
-								if (tunnel === undefined || tunnel === null) {
-									return h(Row, { label: T("conn.relay") }, T("conn.relayUnconfigured"));
-								}
-								const tunnelState =
-									tunnel.state === "ready"
-										? T("conn.relayConnected", { origin: String(tunnel.origin ?? "—") })
-										: tunnel.state === "connecting"
-											? T("conn.relayConnecting")
-											: tunnel.state === "error"
-												? T("conn.relayFailed", { message: String(tunnel.lastError ?? "unknown") })
-												: tunnel.state === "disabled"
-													? T("common.disabled")
-													: String(tunnel.state ?? T("common.unknown"));
-								return h(Row, { label: T("conn.relay") }, tunnelState);
-							})(),
-							h(
-								Row,
-								{ label: T("conn.bonjour") },
-								status?.bonjour?.enabled === false
-									? T("conn.bonjourDisabled")
-									: status?.bonjour?.active === true
-										? T("conn.bonjourBroadcast") + (status?.bonjour?.instance ? " · " + String(status.bonjour.instance) : "")
-										: T("conn.bonjourInactive"),
-							),
-							h(
-								Row,
-								{ label: T("conn.apns") },
-								apns.mode === "ready"
-									? T("conn.apnsConfigured", { environment: String(apns.environment ?? "production") }) + (apns.topic ? " · topic " + String(apns.topic) : "")
-									: apns.mode === "stub"
-										? T("conn.apnsStub")
-										: T("conn.apnsError", { message: String(apns.reason ?? "unknown") }),
-							),
-						),
-						h(
-							"div",
-							{ style: styles.card },
-							h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
-								h("span", { style: { ...styles.label, marginBottom: "4px" } }, T("devices.title", { count: String(activeDevices.length) })),
-								h("span", { style: styles.sub }, T("devices.hint")),
-							),
-							activeDevices.length === 0
-								? h("div", { style: { ...styles.sub, padding: "8px 0 2px" } }, T("devices.empty"))
-								: activeDevices.map((device) =>
-										h(
-											"div",
-											{ key: device.deviceId, style: { ...styles.deviceRow, borderTop: "1px solid color-mix(in srgb, currentColor 8%, transparent)" } },
-											h(
-												"div",
-												{ style: styles.deviceMeta },
-												h("span", { style: styles.deviceName }, device.name),
-												h(
-													"span",
-													{ style: { ...styles.sub, ...styles.mono } },
-													T("devices.lastActive", { time: relativeTime(device.lastSeenAt) }),
-												),
-											),
-											h(
-												"div",
-												{ style: { display: "flex", alignItems: "center", gap: "8px" } },
-												h(
-													"span",
-													{ style: styles.badge, title: device.pushTokenFingerprint ? "APNs token ·" + device.pushTokenFingerprint : undefined },
-													device.hasPushToken ? T("devices.pushReady") : T("devices.paired"),
-												),
-												confirmRevoke === device.deviceId
-													? h("span", { style: { display: "flex", gap: "6px" } },
-															h(Button, { variant: "danger", onClick: () => revoke(device.deviceId), disabled: busy }, T("devices.confirmRevoke")),
-															h(Button, { onClick: () => setConfirmRevoke(undefined) }, T("common.cancel")),
-														)
-													: h(Button, { variant: "danger", onClick: () => setConfirmRevoke(device.deviceId), disabled: busy }, T("devices.revoke")),
-											),
-										),
-									),
-						),
-						h(
-							"div",
-							{ style: styles.card },
-							h(
-								"div",
-								{ style: { display: "flex", alignItems: "center", justifyContent: "space-between" } },
-								h("span", { style: { ...styles.label, marginBottom: "4px" } }, T("localData.title")),
-								h("button", { type: "button", style: styles.linkButton, onClick: () => setShowAudit(!showAudit) }, showAudit ? T("localData.hideAudit") : T("localData.showAudit")),
-							),
-							h(Row, { label: T("localData.deviceRegistry"), first: true, mono: true }, String(status?.dataDir ?? "—") + "/devices.json"),
-							h(Row, { label: T("localData.certDir") }, "plugin-data/dsh-m-link/tls"),
-							h(
-								"div",
-								{ style: { ...styles.row, ...styles.rowBorder, flexWrap: "wrap", justifyContent: "flex-start" } },
-								h(Button, { onClick: rotateLeaf, disabled: busy, title: T("cert.rotateLeafTitle") }, T("cert.rotateLeaf")),
-								h(Button, { onClick: rotateCa, disabled: busy, variant: "danger", title: T("cert.rotateCaTitle") }, T("cert.rotateCa")),
-								h(Button, { onClick: sendTestNotification, disabled: busy, title: T("apns.testTitle") }, T("apns.test")),
-								h(Button, {
+								Button,
+								{
+									style: styles.buttonStretch,
 									variant: "primary",
 									onClick: exportNetlog,
 									disabled: exportDisabled,
 									title: auditEmpty === true ? T("netlog.emptyTitle") : T("netlog.exportTitle"),
-								}, exportState === "generating" ? T("netlog.generating") : T("netlog.export")),
-							),
-							h(
-								"div",
-								{
-									style: exportState === "error" ? styles.logError : { ...styles.sub, margin: 0, padding: "0 0 2px" },
-									"data-dshm-netlog-note": String(exportState) + (auditEmpty === true ? "-empty" : ""),
 								},
-								exportState === "error"
-									? T("netlog.failed")
-									: exportState === "done"
-										? T("netlog.ready")
-										: auditEmpty === true
-											? T("netlog.empty")
-											: T("netlog.description"),
+								exportState === "generating" ? T("netlog.generating") : T("netlog.export"),
 							),
-							showAudit
-								? h(
-										"div",
-										{ style: styles.auditList },
-										audit.length === 0
-											? h("div", { style: styles.sub }, T("netlog.emptyShort"))
-											: audit.map((line, index) =>
-													h(
-														"div",
-														{ key: String(index), style: styles.auditLine },
-														String(line.ts ?? "") + "  " + String(line.event ?? "") + (line.deviceId ? "  " + String(line.deviceId).slice(0, 8) : ""),
-													),
-												),
-									)
-								: null,
 						),
 					),
+					h(
+						"div",
+						{
+							style: exportState === "error" ? styles.logError : styles.footnote,
+							"data-dshm-netlog-note": String(exportState) + (auditEmpty === true ? "-empty" : ""),
+						},
+						exportState === "error"
+							? T("netlog.failed")
+							: exportState === "done"
+								? T("netlog.ready")
+								: auditEmpty === true
+									? T("netlog.empty")
+									: T("netlog.description"),
+					),
+					showAudit
+						? h(
+								"div",
+								{ style: styles.auditList },
+								audit.length === 0
+									? h("div", { style: styles.sub }, T("netlog.emptyShort"))
+									: audit.map((line, index) =>
+											h(
+												"div",
+												{ key: String(index), style: styles.auditLine },
+												String(line.ts ?? "") + "  " + String(line.event ?? "") + (line.deviceId ? "  " + String(line.deviceId).slice(0, 8) : ""),
+											),
+										),
+							)
+						: null,
 				),
+			);
+
+			// 8. 已配对设备：状态点 + 名称 + 最近接入 + 撤销；0 台给首次使用提示。
+			const devicesCard = h(
+				"div",
+				{ style: styles.card, "data-dshm-devices-card": "" },
+				h(
+					"div",
+					{ style: styles.cardHeader },
+					h("span", { style: styles.cardTitle }, T("devices.titlePlain")),
+					h("span", { style: styles.cardSub }, activeDevices.length === 0 ? T("devices.countZero") : T("devices.countHint", { count: String(activeDevices.length) })),
+				),
+				h(
+					"div",
+					{ style: styles.cardBody },
+					activeDevices.length === 0
+						? h("div", { style: styles.footnote, "data-dshm-devices-empty": "" }, T("devices.empty"))
+						: activeDevices.map((device, index) =>
+								h(
+									"div",
+									{ key: device.deviceId, style: index === 0 ? styles.deviceRow : { ...styles.deviceRow, borderTop: "1px solid color-mix(in srgb, currentColor 8%, transparent)" } },
+									h("span", { style: styles.dot(device.hasPushToken === true ? "#30a46c" : "#8b949e"), title: device.hasPushToken === true ? T("devices.pushReady") : T("devices.paired") }),
+									h(
+										"div",
+										{ style: styles.deviceMeta },
+										h("span", { style: styles.deviceName }, device.name),
+										h("span", { style: { ...styles.sub, ...styles.mono } }, T("devices.lastActive", { time: relativeTime(device.lastSeenAt) })),
+									),
+									confirmRevoke === device.deviceId
+										? h(
+												"span",
+												{ style: { display: "flex", alignItems: "center", gap: "8px" } },
+												h(Button, { variant: "danger", onClick: () => revoke(device.deviceId), disabled: busy }, T("devices.confirmRevoke")),
+												h(Button, { onClick: () => setConfirmRevoke(undefined) }, T("common.cancel")),
+											)
+										: h(Button, { variant: "danger", onClick: () => setConfirmRevoke(device.deviceId), disabled: busy }, T("devices.revoke")),
+								),
+							),
+				),
+			);
+
+			return h(
+				"div",
+				{ style: styles.panel, "data-dshm-panel": "dsh-m-link" },
+				// 1. 页头：标题 + 一行副标题 + 右侧服务状态胶囊（沿用 ready / version）。
+				h(
+					"div",
+					{ style: styles.head, "data-dshm-head": "" },
+					h(
+						"div",
+						{ style: styles.headText },
+						h("h2", { style: styles.h2 }, T("panel.title")),
+						h("p", { style: styles.sub }, ready ? T("panel.tagline") : T("panel.notReady")),
+					),
+					h(
+						"span",
+						{ style: styles.pill, "data-dshm-service-pill": ready ? "ok" : "idle" },
+						h(StatusDot, { ready, contract, started: status?.started }),
+						(ready ? T("panel.online") : T("panel.offline")) + " · v" + String(status?.version ?? "…"),
+					),
+				),
+				error !== undefined ? h("div", { style: styles.banner }, T("panel.statusError", { message: error })) : null,
+				contract !== undefined && contract?.ok === false
+					? h(
+							"div",
+							{ style: styles.banner },
+							h("strong", null, T("panel.incompatible")),
+							h("div", null, String(contract.error ?? T("panel.contractFailed"))),
+							h("div", { style: { opacity: 0.7, marginTop: "4px" } }, T("panel.contractHint")),
+						)
+					: null,
+				// 2. 三格状态摘要（服务 / 绑定 / 远程中转）。
+				h(StatusSummary, { status, relayEnv }),
+				// 3. 条件通知卡：只在 status.notices[] 非空时出现（沿用「知道了」→ notices.ack）。
+				h(NoticeCards, { notices: status?.notices, bound: status?.pairing?.bound, devices, busy, onAck: ackNotice }),
+				// 4. 配对码与扫码配对并排。
+				h("div", { style: styles.pairGrid, "data-dshm-pair-grid": "" }, pairCodeCard, qrCard),
+				// 5. 远程中转（已部署 = 只读三行 + 折叠表单 + 折叠外升级按钮；未部署 = 表单展开）。
+				h(RemoteRelayCard, { onEnv: (data) => setRelayEnv(data) }),
+				// 6. 连接信息两列。
+				connCard,
+				// 7. 本地数据。
+				localCard,
+				// 8. 已配对设备。
+				devicesCard,
+				h("p", { style: styles.securityNote }, T("panel.securityNote", { debug: status?.debugEnabled ? T("panel.securityNoteDebug") : "" })),
 				qrZoom && pairing?.qr?.ok === true
 					? h(
 							"div",
@@ -2046,11 +2238,6 @@ window.__ModuleLoader__.load({
 							),
 						)
 					: null,
-				h(
-					"p",
-					{ style: styles.footer },
-					T("panel.securityNote", { debug: status?.debugEnabled ? T("panel.securityNoteDebug") : "" }),
-				),
 				exportToast !== undefined
 					? h("div", { style: styles.toast, role: "status", "aria-live": "polite", "data-dshm-netlog-toast": "" }, exportToast)
 					: null,

@@ -1,6 +1,13 @@
 import SwiftUI
 
-/// Message composer (v5.4): one unified send/abort button + client-side queue bar.
+/// 会话详情底部输入区（v6 底部面板）：面板内的「入口行 + 输入行」+ 顶部条件条。
+///
+/// 结构（DD-09）：只读提示 / 排队条 → 入口行（`SessionStatusStrip`）→ 输入行；
+/// 作答提示（`uq-answered`）在 `SessionDetailView` 里排在整块最上面，共用同一个面板。
+/// 视觉（DD-02 / DD-06 / DD-08）按已确认的设计稿 v5：
+/// - 面板内没有贯穿整宽的分割线，也没有竖线分格（AC-01）；
+/// - 入口行四项同高 28（`Theme.Size.dockEntry`）同一水平线、命中区用垂直内边距扩到 44；
+/// - 输入框最小高 44（圆角 16），发送 / 中断键 44 正圆，两者底边对齐（AC-06）。
 ///
 /// Button rules are resolved by `ComposerButtonState` (pure, unit-tested):
 /// text -> send (queues while a turn runs), empty + running -> abort, empty +
@@ -14,6 +21,20 @@ struct ComposerView: View {
  /// v5.4 task-13: one-shot/external subagents are read-only from the phone.
     var isReadOnly: Bool = false
     var readOnlyReason: String? = nil
+
+ // MARK: 入口行数据（v6：原 `SessionStatusStrip` 随面板并入，位置在输入行上方）
+
+    var permissionsValue: String?
+    var contextPressure: ContextPressureValue?
+ /// Model entry trigger state; nil hides the model cell (subagent sessions).
+    var modelTrigger: ModelTriggerState?
+ /// shared entry: subagent count + live (subagent or job) state.
+    var backgroundCount: Int = 0
+    var backgroundRunning: Bool = false
+    var onPermissionTap: () -> Void = {}
+    var onModelTap: (() -> Void)? = nil
+    var onBackgroundTap: (() -> Void)? = nil
+
     var onSend: () -> Void
     var onAbort: () -> Void
     var onSteerFirst: () -> Void
@@ -33,72 +54,54 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle()
-                .fill(Theme.Palette.border)
-                .frame(height: 1)
             if isReadOnly, let readOnlyReason {
-                HStack(spacing: 5) {
-                    Image(systemName: "lock")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(readOnlyReason)
-                        .font(Theme.Typography.label)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(Theme.Palette.textTertiary)
-                .padding(.horizontal, Theme.Spacing.m)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.Palette.surfaceRaised)
-                .accessibilityIdentifier("composer-readonly-hint")
+                readonlyHint(readOnlyReason)
             }
             if !isReadOnly, let banner = queued.localizedBannerText {
                 queueBar(isConnected ? banner : banner + L10n.t("（未连接，重连后自动发送）"), tappable: isConnected)
             }
-            HStack(alignment: .bottom, spacing: Theme.Spacing.xs) {
-                TextField(isReadOnly ? L10n.t("只读子代理，不能发送消息") : L10n.t("发消息给会话…"), text: $draft, axis: .vertical)
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Palette.textPrimary)
-                    .lineLimit(1...6)
-                    .padding(.horizontal, Theme.Spacing.s)
- // v5.5 §14.1: single-line height == 44pt button height; the
- // vertical padding centres the text and multi-line drafts
- // still grow past the minimum.
-                    .padding(.vertical, 12)
-                    .frame(minHeight: Theme.Size.control)
-                    .background(Theme.Palette.surfaceRaised, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-                            .strokeBorder(Theme.Palette.border, lineWidth: 1)
-                    )
-                    .disabled(isReadOnly)
-                    .accessibilityIdentifier("composer-input")
- // v5.5 §14.1: a vertical-axis SwiftUI TextField exposes only
- // its text line (17pt) as the accessibility frame, so this
- // read-only element reports the real control height for the
- // UI-test regression assertion (== send/abort button height).
- // It must sit after the identifier so it is not overridden.
-                    .overlay(
-                        Color.clear
-                            .accessibilityElement()
-                            .accessibilityIdentifier("composer-input-frame")
-                            .allowsHitTesting(false)
-                    )
-                actionButton
-            }
-            .padding(.horizontal, Theme.Spacing.m)
-            .padding(.vertical, Theme.Spacing.xs)
+            SessionStatusStrip(
+                permissionsValue: permissionsValue,
+                contextPressure: contextPressure,
+                modelTrigger: modelTrigger,
+                backgroundCount: backgroundCount,
+                backgroundRunning: backgroundRunning,
+                onPermissionTap: onPermissionTap,
+                onModelTap: onModelTap,
+                onBackgroundTap: onBackgroundTap
+            )
+            inputRow
         }
-        .background(Theme.Palette.background)
+    }
+
+ // MARK: - 顶部条件条（DD-09：排队条与只读提示互斥，答案提示在其上、由详情页承载）
+
+ /// 只读子代理：输入不可用 + 锁提示。标识 `composer-readonly-hint` 保持不变。
+ /// 视觉按设计稿 `.qbanner`：透明底、无分割线，靠间距与入口行区分（AC-01 / AC-06）。
+    private func readonlyHint(_ reason: String) -> some View {
+        HStack(spacing: Theme.Spacing.xs) {
+            Image(systemName: "lock")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.Palette.textTertiary)
+            Text(reason)
+                .font(Theme.Typography.label)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Theme.Spacing.s)
+        .padding(.vertical, Theme.Spacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("composer-readonly-hint")
     }
 
  /// v5.4 thin queue bar: `排队中 N 条 · <首行…> · 点击立即介入`; tapping steers
- /// the oldest queued prompt immediately.
+ /// the oldest queued prompt immediately. 标识 `composer-queue-bar` 保持不变。
     private func queueBar(_ banner: String, tappable: Bool = true) -> some View {
         Button(action: { if tappable { onSteerFirst() } }) {
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.Spacing.xs) {
                 Image(systemName: tappable ? "clock.arrow.circlepath" : "icloud.slash")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tappable ? Theme.Palette.accent : Theme.Palette.textTertiary)
                 Text(banner)
                     .font(Theme.Typography.label)
@@ -107,16 +110,69 @@ struct ComposerView: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Theme.Spacing.m)
-            .padding(.vertical, 6)
+            .padding(.horizontal, Theme.Spacing.s)
+            .padding(.vertical, Theme.Spacing.xs)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.Palette.surfaceRaised)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("composer-queue-bar")
     }
 
+ // MARK: - 输入行（DD-08）
+
+    private var inputRow: some View {
+        HStack(alignment: .bottom, spacing: Theme.Spacing.xs) {
+            inputField
+            actionButton
+        }
+ // 入口行与输入行的间距必须等于入口行与面板上缘的间距（用户 2026-12-11 要求）：
+ // 入口行视觉 28 居中在 44 命中区里（上下各 8），strip 顶部再有 4 → 上间距 = 12；
+ // 输入行底部原本只有 8，这里补 4 → 下间距同样 = 12。间距过小会让模型胶囊的
+ // 44pt 命中区紧贴输入框，容易误触切换模型。
+        .padding(.top, Theme.Spacing.xxs)
+        .padding(.bottom, Theme.Spacing.xs)
+    }
+
+    private var inputField: some View {
+        TextField(
+            isReadOnly ? L10n.t("只读子代理，不能发送消息") : L10n.t("发消息给会话…"),
+            text: $draft,
+            axis: .vertical
+        )
+        .font(Theme.Typography.body)
+        .foregroundStyle(Theme.Palette.textPrimary)
+        .lineLimit(1...6)
+        .padding(.horizontal, Theme.Spacing.s)
+        .padding(.vertical, Theme.Spacing.s)
+        .frame(minHeight: Theme.Size.control)
+        .background(
+            DockStyle.pillFill,
+            in: RoundedRectangle(cornerRadius: DockStyle.inputRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DockStyle.inputRadius, style: .continuous)
+                .strokeBorder(DockStyle.fieldStroke, lineWidth: 1)
+        )
+        .disabled(isReadOnly)
+ // 设计稿 `.dockB.dim .field{opacity:.45}`：只读态输入区降透明度（仅视觉，禁用语义不变）。
+        .opacity(isReadOnly ? 0.45 : 1)
+        .accessibilityIdentifier("composer-input")
+ // v5.5 §14.1: a vertical-axis SwiftUI TextField exposes only
+ // its text line (17pt) as the accessibility frame, so this
+ // read-only element reports the real control height for the
+ // UI-test regression assertion (== send/abort button height).
+ // It must sit after the identifier so it is not overridden.
+        .overlay(
+            Color.clear
+                .accessibilityElement()
+                .accessibilityIdentifier("composer-input-frame")
+                .allowsHitTesting(false)
+        )
+    }
+
+ /// 发送 / 中断键：44 正圆（DD-08）。发送态 = 青→深青渐变；中断态沿用危险色语义；
+ /// 空草稿/不可发送 = 静默底（与现状同语义），发送键与输入框底边对齐。
     private var actionButton: some View {
         Button {
             switch state.action {
@@ -125,31 +181,46 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-                    .fill(background)
+                actionBackground
                 if state.showsSpinner {
                     ProgressView().tint(Theme.Palette.accentInk)
                 } else {
                     Image(systemName: state.action == .abort ? "stop.fill" : "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(iconColor)
                 }
             }
             .frame(width: Theme.Size.control, height: Theme.Size.control)
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 1)
-            )
+            .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
+            .contentShape(Circle())
         }
         .disabled(!isButtonEnabled)
+ // 设计稿 `.dockB.dim .send{opacity:.4}`：只读态发送/中断键降透明度。
+        .opacity(isReadOnly ? 0.4 : 1)
         .accessibilityIdentifier(state.action == .abort ? "composer-abort" : "composer-send")
     }
 
-    private var background: Color {
-        if state.showsSpinner { return Theme.Palette.surfaceRaised }
-        switch state.action {
-        case .send: return state.isEnabled ? Theme.Palette.accent : Theme.Palette.surfaceRaised
-        case .abort: return Theme.Palette.dangerMuted
+    @ViewBuilder
+    private var actionBackground: some View {
+        if state.showsSpinner {
+            Circle().fill(Theme.Palette.surfaceRaised)
+        } else {
+            switch state.action {
+            case .send:
+                if state.isEnabled {
+                    Circle().fill(
+                        LinearGradient(
+                            colors: [DockStyle.sendTop, DockStyle.sendBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                } else {
+                    Circle().fill(Theme.Palette.surfaceRaised)
+                }
+            case .abort:
+                Circle().fill(Theme.Palette.dangerMuted)
+            }
         }
     }
 
@@ -170,10 +241,9 @@ struct ComposerView: View {
     }
 }
 
-/// Session status strip (v0.2.0): composer-adjacent row, left to right:
-/// permission icon → context window → model entry → subagent entry. The old
-/// waiting-answer cell moved to the session-header badge (see
-/// PendingInteractionPanel.swift).
+/// 入口行（DD-06 / AC-17）：一行四项 —— 权限圆（仅盾牌）→ 模型胶囊（名称 + 强度徽标）→
+/// 上下文占用文字 → 后台胶囊（融合图标 + 计数）。四项视觉同高 28、同一水平线、全圆角族；
+/// 三个可点入口的命中区用垂直内边距扩到 44（视觉仍是 28）。
 struct SessionStatusStrip: View {
     var permissionsValue: String?
  /// Context-window usage (`projections.values.contextPressure`); the cell shows
@@ -200,60 +270,39 @@ struct SessionStatusStrip: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(Theme.Palette.border)
-                .frame(height: 1)
-            HStack(spacing: 0) {
-                permissionCell
-                cellDivider
-                contextWindowCell
-                cellDivider
-                if let modelTrigger, let onModelTap {
-                    modelCell(modelTrigger, tap: onModelTap)
-                } else {
-                    Spacer(minLength: 0)
-                }
-                if let onBackgroundTap {
-                    cellDivider
-                    BackgroundEntryCapsule(
-                        count: backgroundCount,
-                        isRunning: backgroundRunning,
-                        onTap: onBackgroundTap
-                    )
-                    .frame(maxHeight: .infinity)
-                }
+        HStack(alignment: .center, spacing: Theme.Spacing.xs) {
+            permissionCell
+            if let modelTrigger, let onModelTap {
+                modelCell(modelTrigger, tap: onModelTap)
             }
-            .frame(height: Theme.Size.statusStrip)
-            .background(Theme.Palette.background)
+            Spacer(minLength: Theme.Spacing.xs)
+            contextWindowCell
+            if let onBackgroundTap {
+                BackgroundEntryCapsule(
+                    count: backgroundCount,
+                    isRunning: backgroundRunning,
+                    onTap: onBackgroundTap
+                )
+                .padding(.vertical, hitTargetPadding)
+                .contentShape(Rectangle())
+            }
         }
+        .frame(height: Theme.Size.dockTapTarget)
+        .padding(.top, Theme.Spacing.xxs)
     }
 
- // MARK: - Model entry (v0.2.0, always visible)
+ /// 视觉 28 → 命中区 44 的垂直补白（上下各 8）。
+    private var hitTargetPadding: CGFloat {
+        max(0, (Theme.Size.dockTapTarget - Theme.Size.dockEntry) / 2)
+    }
+
+ // MARK: - Model entry (v0.2.0, always visible; v6 名称 + 强度徽标)
 
     private func modelCell(_ trigger: ModelTriggerState, tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
-            HStack(spacing: 4) {
-                Text(trigger.text)
-                    .font(Theme.Typography.label)
-                    .foregroundStyle(trigger.isLoading ? Theme.Palette.textTertiary : Theme.Palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .minimumScaleFactor(0.8)
-                if trigger.isLoading {
-                    ProgressView()
-                        .tint(Theme.Palette.accent)
-                        .scaleEffect(0.6)
-                        .frame(width: 10, height: 10)
-                } else {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                }
-            }
-            .padding(.horizontal, Theme.Spacing.m)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            modelPill(trigger)
+                .padding(.vertical, hitTargetPadding)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("model-chip")
@@ -261,31 +310,91 @@ struct SessionStatusStrip: View {
         .accessibilityValue(trigger.text)
     }
 
- // MARK: - Context window (v0.2.0: window value + percentage, no wording)
+    private func modelPill(_ trigger: ModelTriggerState) -> some View {
+ // 设计稿 `.pill.model{max-width:210px}`：先按内容自适应（短名称贴合内容），
+ // 超过 210pt 才截断模型名 —— 上下文与后台入口保持单行、不被挤走（AC-03 / DEC-03）。
+ // 不能用 `frame(maxWidth:)`：它会撑满到上限，短名称也会被拉成 210pt。
+        CappedIntrinsicWidth(maxWidth: DockStyle.modelPillMaxWidth) {
+            HStack(spacing: 6) {
+                if let name = trigger.name {
+                    Text(name)
+                        .font(Theme.Typography.label)
+                        .foregroundStyle(Theme.Palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let effort = trigger.effortName, !effort.isEmpty {
+                        effortBadge(effort)
+                    }
+                } else {
+ // 加载中 / 未选模型：只有文案（DD-07 保留 `text` 作加载态与无障碍值）。
+                    Text(trigger.text)
+                        .font(Theme.Typography.label)
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if trigger.isLoading {
+                    ProgressView()
+                        .tint(Theme.Palette.accent)
+                        .scaleEffect(0.6)
+                        .frame(width: 10, height: 10)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.textTertiary)
+            }
+            .padding(.horizontal, Theme.Spacing.s)
+            .frame(height: Theme.Size.dockEntry)
+            .background(Capsule().fill(DockStyle.pillFill))
+            .overlay(Capsule().strokeBorder(DockStyle.pillStroke, lineWidth: 1))
+        }
+    }
+
+ /// 推理强度徽标（DD-03 / DD-18）：10pt、accent 10% 底 + 25% 描边、圆角 5。
+ /// 只在模型有推理元数据时出现；内容跟随实际所选强度（不写死）。
+    private func effortBadge(_ effort: String) -> some View {
+        Text(effort)
+            .font(Theme.Typography.effortBadge)
+            .foregroundStyle(Theme.Palette.accent)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .background(
+                DockStyle.badgeFill,
+                in: RoundedRectangle(cornerRadius: DockStyle.badgeRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DockStyle.badgeRadius, style: .continuous)
+                    .strokeBorder(Theme.Palette.accent.opacity(0.25), lineWidth: 1)
+            )
+            .padding(.leading, 6)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+ // MARK: - Context window (v5.5: window value + percentage, no wording, 无占用线)
 
     private var contextWindowCell: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Text(contextPressure?.windowText ?? "—")
-                .font(Theme.Typography.label)
+                .font(Theme.Typography.monoSmall)
                 .foregroundStyle(Theme.Palette.textTertiary)
                 .monospacedDigit()
                 .lineLimit(1)
             if contextPressure?.windowText != nil, let percent = contextPressure?.percent {
-                Text("·")
-                    .font(Theme.Typography.label)
+                Text(" · ")
+                    .font(Theme.Typography.monoSmall)
                     .foregroundStyle(Theme.Palette.textTertiary)
+                    .monospacedDigit()
                     .lineLimit(1)
                 Text("\(percent)%")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(Theme.Typography.monoSmall.weight(.semibold))
                     .foregroundStyle(usageColor(contextPressure?.usageLevel))
                     .monospacedDigit()
                     .lineLimit(1)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, Theme.Spacing.s)
-        .frame(maxHeight: .infinity)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("context-window")
         .accessibilityLabel(L10n.t("上下文窗口"))
@@ -303,15 +412,18 @@ struct SessionStatusStrip: View {
         }
     }
 
- /// v5.5 §14.2: icon only (no label text, no chip fill / stroke); still opens
- /// the permission sheet. The accessibility label keeps the wording.
+ // MARK: - Permission entry (DD-06: 28 圆形软底 + 仅盾牌图标, 命中区 44)
+
+ /// 视觉只留盾牌图标（文字只在无障碍标签/值里，AC-02）；点击仍打开权限面板。
     private var permissionCell: some View {
         Button(action: onPermissionTap) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 14, weight: .semibold))
+            Image(systemName: "checkmark.shield")
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.Palette.accent)
-                .frame(width: 44)
-                .frame(maxHeight: .infinity)
+                .frame(width: Theme.Size.dockEntry, height: Theme.Size.dockEntry)
+                .background(Circle().fill(DockStyle.softFill))
+                .overlay(Circle().strokeBorder(DockStyle.softStroke, lineWidth: 1))
+                .padding(.vertical, hitTargetPadding)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -319,26 +431,73 @@ struct SessionStatusStrip: View {
         .accessibilityLabel(L10n.f("权限：%@", Self.permissionLabel(permissionsValue)))
         .accessibilityValue(Self.permissionLabel(permissionsValue))
     }
+}
 
- /// v5.5 §14.6: 1pt column divider (Theme.Palette.border) between the cells.
-    private var cellDivider: some View {
-        Rectangle()
-            .fill(Theme.Palette.border)
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .accessibilityHidden(true)
+/// 设计稿 v5 底部面板的取色 / 度量（DD-06 / DD-08）。
+///
+/// 这些是设计稿内的半透明白层、发送键渐变与输入框圆角，不属于 `Theme.Palette`；
+/// DD-18 只允许新增 `Radius.dock` / `Size.dockEntry` / `Size.dockTapTarget` / 强度徽标字号
+/// 四个 token，其余复用既有 spacing / typography / motion，所以这些一次性取值集中在
+/// 本文件常量里，不在视图表达式里散写。
+private enum DockStyle {
+ /// `.iconbtn`：权限圆形软底 + 描边。
+    static let softFill = Color.white.opacity(0.06)
+    static let softStroke = Color.white.opacity(0.09)
+ /// `.dockB .pill` / `.dockB .field`：胶囊与输入框底。
+    static let pillFill = Color.white.opacity(0.07)
+    static let pillStroke = Color.white.opacity(0.10)
+ /// `.dockB .field` 描边（白色 11%）。
+    static let fieldStroke = Color.white.opacity(0.11)
+ /// `.effbadge`：强度徽标 accent 10% 底。
+    static let badgeFill = Theme.Palette.accent.opacity(0.10)
+ /// `.field{border-radius:16px}`。
+    static let inputRadius: CGFloat = 16
+ /// `.effbadge{border-radius:5px}`。
+    static let badgeRadius: CGFloat = 5
+ /// `.pill.model{max-width:210px}`。
+    static let modelPillMaxWidth: CGFloat = 210
+ /// `.send{background:linear-gradient(180deg,#3BE3F7,#16BEDB)}`。
+    static let sendTop = Color(hex: 0x3BE3F7)
+    static let sendBottom = Color(hex: 0x16BEDB)
+}
+
+/// 「先贴合内容、超过上限才截断」的宽度布局。
+///
+/// SwiftUI 的 `frame(maxWidth:)` 是**弹性**的：可用宽度足够时会撑满到上限（短模型名也会
+/// 被拉成 210pt，与设计稿 `.pill.model` 的「按内容宽 + max-width」不一致）。这里显式
+/// 返回 `min(内容理想宽, min(maxWidth, 可用宽))`，再把该宽度作为提案交给子视图，
+/// 超长名称这才由 `lineLimit(1)` + `.truncationMode(.tail)` 截断。
+private struct CappedIntrinsicWidth: Layout {
+    var maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let ideal = subview.sizeThatFits(.unspecified)
+        let available = proposal.width ?? .infinity
+        let width = min(ideal.width, min(maxWidth, available))
+        let height = subview.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)).height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 
 /// shared entry for subagents + background jobs.
 ///
 /// Fused icon (subagent top-left, terminal bottom-right, diagonal seam) inside
-/// a 24pt-tall capsule; the width follows the measured content width so the
-/// left/right padding is exactly half of the former fixed 52pt capsule padding
-/// (0 digits ≈34pt, 1 digit ≈38pt, 2 digits ≈41pt). The count is the subagent
-/// count (hidden when 0). While any subagent or job is live the existing
-/// 26%-perimeter beam animates along the border; Reduce Motion degrades to a
-/// static accent border.
+/// a 28pt-tall capsule (v6, DD-06/DD-18); the width follows the measured content
+/// width so the left/right padding is exactly half of the former fixed 52pt
+/// capsule padding (0 digits ≈34pt, 1 digit ≈38pt, 2 digits ≈41pt). The count is
+/// the subagent count (hidden when 0). While any subagent or job is live the
+/// existing 26%-perimeter beam animates along the border; Reduce Motion degrades
+/// to a static accent border.
 struct BackgroundEntryCapsule: View {
     var count: Int
     var isRunning: Bool
@@ -370,7 +529,7 @@ struct BackgroundEntryCapsule: View {
         Button(action: onTap) {
             ZStack {
                 Capsule()
-                    .fill(Theme.Palette.surfaceRaised)
+                    .fill(tint.opacity(0.06))
                 Capsule()
                     .strokeBorder(borderColor, lineWidth: borderWidth)
                 if isRunning, !reduceMotion {
@@ -378,16 +537,13 @@ struct BackgroundEntryCapsule: View {
                         .accessibilityHidden(true)
                 }
                 HStack(spacing: 3) {
-                    FusedBackgroundIcon(
-                        size: 15,
-                        color: isRunning ? tint : Theme.Palette.textSecondary
-                    )
+                    FusedBackgroundIcon(size: 15, color: tint)
                     if count > 0 {
                         Text("\(count)")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .monospacedDigit()
                             .lineLimit(1)
-                            .foregroundStyle(isRunning ? tint : Theme.Palette.textSecondary)
+                            .foregroundStyle(tint)
                     }
                 }
  // fixedSize keeps the reported width at the content's natural
@@ -405,7 +561,7 @@ struct BackgroundEntryCapsule: View {
                     Self.probe(measured: measured, count: count)
                 }
             }
-            .frame(width: Self.width(contentWidth: contentWidth), height: 24)
+            .frame(width: Self.width(contentWidth: contentWidth), height: Theme.Size.dockEntry)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -425,7 +581,7 @@ struct BackgroundEntryCapsule: View {
     }
 
     private var borderColor: Color {
-        isRunning && reduceMotion ? tint.opacity(0.65) : Theme.Palette.border
+        isRunning && reduceMotion ? tint.opacity(0.65) : Theme.Palette.accentBorder
     }
 
     private var borderWidth: CGFloat {
@@ -529,7 +685,7 @@ private struct SubagentBeamOverlay: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
             let phase = context.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: duration) / duration
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Theme.Size.dockEntry / 2, style: .continuous)
             ZStack {
                 beam(shape: shape, progress: phase, color: Theme.Palette.accent.opacity(0.30), width: 4.5)
                     .blur(radius: 1.5)

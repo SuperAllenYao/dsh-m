@@ -325,6 +325,9 @@ struct SessionMessageSwiftUIListView: View {
  /// inverted：历史补齐 = 倒序尾部 append = 布局远端插入，
  /// offset 数学上零漂移——旧「冻结攒批」机制删除，此参数仅为接口兼容保留。
     var isFillingHistory: Bool = false
+ /// 底部让位（DD-01 / DD-03）：底部毛玻璃面板高度。SwiftUI 回退后端用等价
+ /// 底部占位实现（与 UIKit 后端的 `contentInset.bottom` 同语义），保持可回退可用。
+    var bottomInset: CGFloat = 0
 
     private static let rowVerticalPadding: CGFloat = Theme.Spacing.s / 2
 
@@ -384,6 +387,7 @@ struct SessionMessageSwiftUIListView: View {
          isRunning: Bool,
          historyBatchToken: Int,
          scrollToBottomToken: Int,
+         bottomInset: CGFloat = 0,
          isFillingHistory: Bool = false,
          processGroupModes: [String: ProcessGroupMode] = [:],
          processGroupWindowHeight: CGFloat = 300,
@@ -406,6 +410,7 @@ struct SessionMessageSwiftUIListView: View {
         self.historyBatchToken = historyBatchToken
         self.scrollToBottomToken = scrollToBottomToken
         self.isFillingHistory = isFillingHistory
+        self.bottomInset = bottomInset
         self.processGroupModes = processGroupModes
         self.processGroupWindowHeight = processGroupWindowHeight
         self.currentTurnStartSeq = currentTurnStartSeq
@@ -486,6 +491,14 @@ struct SessionMessageSwiftUIListView: View {
         GeometryReader { outer in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
+ // DD-01 等价让位（SwiftUI 回退后端）：inverted 布局下，数组头 = 视觉底部，
+ // 因此在 ForEach 之前放一段透明占位 = 最后一条消息下方让出面板高度，
+ // 语义与 UIKit 后端的 contentInset.bottom 一致。
+                    if bottomInset > 0 {
+                        Color.clear
+                            .frame(height: bottomInset)
+                            .accessibilityHidden(true)
+                    }
  // inverted 渲染：窗口倒序（最新在数组头 = 布局顶 = 视觉底部）。
  // items/displayedItems 数据层保持升序，只有渲染序列反转。
                     ForEach(displayedItems.reversed(), id: \.id) { item in
