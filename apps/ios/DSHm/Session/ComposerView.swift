@@ -126,6 +126,11 @@ struct ComposerView: View {
             inputField
             actionButton
         }
+ // 入口行与输入行的间距必须等于入口行与面板上缘的间距（用户 2026-12-11 要求）：
+ // 入口行视觉 28 居中在 44 命中区里（上下各 8），strip 顶部再有 4 → 上间距 = 12；
+ // 输入行底部原本只有 8，这里补 4 → 下间距同样 = 12。间距过小会让模型胶囊的
+ // 44pt 命中区紧贴输入框，容易误触切换模型。
+        .padding(.top, Theme.Spacing.xxs)
         .padding(.bottom, Theme.Spacing.xs)
     }
 
