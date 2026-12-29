@@ -135,6 +135,12 @@ final class AppModel: ObservableObject {
     }
 
     @Published var route: Route
+    /// 会话全文搜索页是否在根导航栈中（仅 `openSearch()` 置 true；外部会话/深链/切档案/断凭据
+    /// 都会关闭并重置模型）。路径 = `[.search?] + 现有 session 路径`。
+    @Published var searchActive = false
+    /// App-level session search model (owned here so pushing a session detail keeps the
+    /// in-flight stream and results alive; see DD-08/DD-09/DD-12).
+    let searchModel: SessionSearchModel
     /// App Review Demo（Release 可见）：示例数据 + 本地假通道，全程不联网、不写凭据。
     @Published private(set) var isDemoMode = false
     @Published var toast: String?
@@ -256,6 +262,7 @@ final class AppModel: ObservableObject {
         #endif
         let link = LinkService()
         self.link = link
+        self.searchModel = SessionSearchModel(transport: link)
  // 多 Mac：控制器在 LinkService 之后建（它按 current 自动绑定，IMP-4），这里只做首启迁移 + 镜像。
         let macController = MacProfileController(link: link)
         self.macController = macController
@@ -351,6 +358,22 @@ final class AppModel: ObservableObject {
                 self?.pushDbg("link phase -> \(String(describing: phase))")
             }
             .store(in: &cancellables)
+
+ // Session search (DD-07/DD-09): observe the link phase + connection generation so
+ // the capability probe runs once per connected epoch and an in-flight search fails
+ // immediately when the link drops / the Mac changes. Unpair closes the search page.
+        Publishers.CombineLatest(link.$phase, link.$connectionGeneration)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] phase, generation in
+                guard let self else { return }
+                self.searchModel.handleLinkState(phase: phase, connectionGeneration: generation)
+                if phase == .unpaired {
+                    self.searchModel.reset()
+                    if self.searchActive { self.searchActive = false }
+                }
+            }
+            .store(in: &cancellables)
+        searchModel.handleLinkState(phase: link.phase, connectionGeneration: link.connectionGeneration)
 
  // APNs: forward device tokens to the link plugin; retry after pairing or
  // when a reconnect reaches the ready state.
@@ -479,6 +502,9 @@ final class AppModel: ObservableObject {
             self.deepLinkResolveTask?.cancel()
             self.deepLinkResolveTask = nil
             self.deepLinkResolveToken = nil
+ // 切换 / 解绑 Mac：搜索页与模型一律关闭重置（AC-12）。
+            self.searchModel.reset()
+            self.searchActive = false
         }
         macController.onCurrentDidChange = { [weak self] current in
             self?.applyCurrentProfileChange(current)
@@ -488,6 +514,8 @@ final class AppModel: ObservableObject {
  /// 当前档案改变后的大类路由：没有档案 → 首次配对页；有档案且还停在配对页 → 进工作区（配对前点过通知就回放）；
  /// 正看着旧 Mac 的会话页 → 回列表（会话属于旧 Mac，AC-13「返回后列表停在 B」）。
     private func applyCurrentProfileChange(_ current: MacProfile?) {
+        searchModel.reset()
+        searchActive = false
         guard current != nil else {
             subagentRoute = nil
             route = .pairing
@@ -705,7 +733,12 @@ final class AppModel: ObservableObject {
  /// 同会话 no-op，空 payload 回工作区列表。
     private func handlePushTap(sessionId rawSessionId: String?) {
         guard let sessionId = rawSessionId, !sessionId.isEmpty else {
-            route = .workspaces
+            navWriteAt = Date()
+            searchModel.reset()
+            withTransaction(Self.instantNavTransaction) {
+                searchActive = false
+                route = .workspaces
+            }
             return
         }
         pushDbg("push tap: session=" + sessionId + " route=\(route)")
@@ -847,6 +880,9 @@ final class AppModel: ObservableObject {
  /// `session/agent-busy` (blank detail + error banner) — or (b) opens the child
  /// as a normal session (wrong back navigation / composer).
     func openSession(_ sessionId: String) {
+ // 外部入口（通知 / 深链列表点击）：一律退出搜索并重置搜索模型（AC-12）。
+        searchModel.reset()
+        if searchActive { searchActive = false }
  // 未配对时没有会话可看：先停在这里，配对成功（didPair）后再跳，避免
  // 落到一个打不开的详情页或丢掉这次 deep link。
         guard link.credentials != nil else {
@@ -885,10 +921,12 @@ final class AppModel: ObservableObject {
         DetailMetrics.beginTap()
         pushDbg("deep link apply address=\(navigation.address.sessionId) subagent=\(navigation.context != nil ? 1 : 0) currentRoute=\(route)")
         navWriteAt = Date()
+        searchModel.reset()
  // 真机实证：replace 走系统转场会竞态（SwiftUI 把 replace 拆成
  // pop+push，pop 段回写旧 path，页面被弹回旧会话）。深链替换改为瞬时直写
  // ——与旧 ZStack 时代的「深链换页无动画」行为一致；手势返回仍是系统动效。
         withTransaction(Self.instantNavTransaction) {
+            searchActive = false
             if let context = navigation.context, let parentAddress = navigation.parentAddress {
                 subagentRoute = SubagentRoute(context: context, parentAddress: parentAddress)
             } else {
@@ -1014,10 +1052,52 @@ final class AppModel: ObservableObject {
     func openSession(_ address: SessionFollowAddress) {
         NavDiagnostics.log("route openSession subagent=0")
         navWriteAt = Date()
+        searchModel.reset()
  // 瞬时直写（见 applyDeepLinkNavigation 注释）。
         withTransaction(Self.instantNavTransaction) {
+            searchActive = false
             subagentRoute = nil
             route = .session(address)
+        }
+    }
+
+    // MARK: - Session search navigation (DD-08 / DD-12)
+
+    /// Enters the search page from the workspace list title row. The only place that sets
+    /// `searchActive = true`; always starts from a fresh empty initial state.
+    func openSearch() {
+        NavDiagnostics.log("route openSearch")
+        navWriteAt = Date()
+        searchModel.reset()
+        withTransaction(Self.instantNavTransaction) {
+            subagentRoute = nil
+            route = .workspaces
+            searchActive = true
+        }
+    }
+
+    /// Closes the search page (header back / reset): back to the workspace list, search state dropped.
+    func closeSearch() {
+        NavDiagnostics.log("route closeSearch")
+        navWriteAt = Date()
+        searchModel.reset()
+        withTransaction(Self.instantNavTransaction) {
+            searchActive = false
+            subagentRoute = nil
+            route = .workspaces
+        }
+    }
+
+    /// Opens one search result: pushes the existing session detail using the result's
+    /// sessionId and keeps the search page underneath (`searchActive` stays true, the
+    /// in-flight search keeps running; no jump-to-hit parameters). `backFromSession()`
+    /// then returns to the preserved search page.
+    func openSearchResult(sessionId: String) {
+        NavDiagnostics.log("route openSearchResult")
+        navWriteAt = Date()
+        withTransaction(Self.instantNavTransaction) {
+            subagentRoute = nil
+            route = .session(.session(sessionId: sessionId))
         }
     }
 
@@ -1064,19 +1144,22 @@ final class AppModel: ObservableObject {
  /// source of truth; unit-tested). Level 1 = top-level session, level 2 =
  /// subagent child. Empty everywhere except an open session detail.
  /// native system navigation (Apple's own edge-swipe back).
-    func sessionNavPath() -> [SessionNavTarget] {
-        var path: [SessionNavTarget] = []
+    func sessionNavPath() -> [RootNavTarget] {
+        var sessionPath: [SessionNavTarget] = []
         switch route {
         case .session(let address):
             if let sub = subagentRoute {
-                path.append(SessionNavTarget(address: sub.parentAddress, subagentContext: nil))
-                path.append(SessionNavTarget(address: sub.context.followAddress, subagentContext: sub.context))
+                sessionPath.append(SessionNavTarget(address: sub.parentAddress, subagentContext: nil))
+                sessionPath.append(SessionNavTarget(address: sub.context.followAddress, subagentContext: sub.context))
             } else {
-                path.append(SessionNavTarget(address: address, subagentContext: nil))
+                sessionPath.append(SessionNavTarget(address: address, subagentContext: nil))
             }
         case .pairing, .workspaces:
             break
         }
+        var path: [RootNavTarget] = []
+        if searchActive { path.append(.search) }
+        path.append(contentsOf: sessionPath.map { RootNavTarget.session($0) })
         return path
     }
 
@@ -1093,7 +1176,7 @@ final class AppModel: ObservableObject {
  /// programmatic push is still animating, so sets inside `navEchoWindow`
  /// after a model-driven nav write are ignored: UIKit cannot start a user
  /// pop during another transition, so nothing legitimate is lost.
-    func applySessionNavPath(_ newPath: [SessionNavTarget]) {
+    func applySessionNavPath(_ newPath: [RootNavTarget]) {
         guard Date().timeIntervalSince(navWriteAt) > navEchoWindowSeconds else {
             NavDiagnostics.log("pathApply ignored(echo) depth=\(newPath.count)")
             return
@@ -1105,25 +1188,66 @@ final class AppModel: ObservableObject {
  // 崩溃栈：pop 转场中 SwiftUI 以 animated 方式再次 setViewControllers
  // → UINavigationController 断言 → SIGABRT。无动画更新不会与转场竞争。
         withTransaction(Self.instantNavTransaction) {
-            switch newPath.count {
+            if current.first == .search {
+                applySearchScopedNavPop(current: current, newPath: newPath)
+            } else {
+                applyLegacyNavPop(current: current, newPath: newPath)
+            }
+        }
+    }
+
+    /// Legit user pops when the search page is in the stack:
+    /// * `[.search, .session(top)] -> [.search]` — session detail back to the preserved search page;
+    /// * `[.search, parent, child] -> [.search, parent]` — subagent child back to its parent;
+    /// * `[.search] -> []` — search page back to the workspace list (search state dropped).
+    private func applySearchScopedNavPop(current: [RootNavTarget], newPath: [RootNavTarget]) {
+        if current.count == 1 {
+            if newPath.isEmpty {
+                searchActive = false
+                subagentRoute = nil
+                route = .workspaces
+                searchModel.reset()
+            }
+            return
+        }
+        guard newPath.first == .search else { return }
+        if current.count == 2 {
+            // [.search, session] -> [.search]: pop the top-level session back to search.
+            if newPath.count == 1, case .session = current[1] {
+                subagentRoute = nil
+                route = .workspaces
+            }
+        } else if current.count == 3, newPath.count == 2, newPath[1] == current[1] {
+            // [.search, parent, child] -> [.search, parent]: subagent pop.
+            if case .session(let parentTarget) = newPath[1],
+               case .session = current[1],
+               case .session = current[2] {
+                subagentRoute = nil
+                route = .session(parentTarget.address)
+            }
+        }
+    }
+
+    /// Legit user pops without a search page in the stack (unchanged shapes):
+    /// depth 1 -> [] (top-level session back to the list) and
+    /// depth 2 -> [parent] (subagent child back to its parent).
+    private func applyLegacyNavPop(current: [RootNavTarget], newPath: [RootNavTarget]) {
+        switch newPath.count {
         case 0:
- // Legit only from depth 1: popping the top-level session to the list.
-            if current.count == 1 {
+            if current.count == 1, case .session = current[0] {
                 subagentRoute = nil
                 route = .workspaces
             }
         case 1:
- // Legit only from depth 2, and only to the parent element that is
- // already underneath the child (subagent pop). A different element
- // while at depth 1 is the replace echo described above.
-            if current.count == 2, newPath[0] == current[0] {
+            if current.count == 2, newPath[0] == current[0],
+               case .session(let parentTarget) = newPath[0],
+               case .session = current[0],
+               case .session = current[1] {
                 subagentRoute = nil
-                route = .session(newPath[0].address)
+                route = .session(parentTarget.address)
             }
         default:
- // Depth stays 2; nothing to reconcile.
             break
-            }
         }
     }
 
@@ -1156,6 +1280,8 @@ final class AppModel: ObservableObject {
     }
 
     func backToWorkspaces() {
+        searchModel.reset()
+        searchActive = false
         subagentRoute = nil
         route = .workspaces
     }
@@ -1266,6 +1392,8 @@ final class AppModel: ObservableObject {
         isDemoMode = false
         link.unbind()
         macController.exitDemoMode()
+        searchModel.reset()
+        searchActive = false
         subagentRoute = nil
         route = .pairing
     }

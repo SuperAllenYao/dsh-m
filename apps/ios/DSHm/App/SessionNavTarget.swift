@@ -31,3 +31,11 @@ struct SessionNavTarget: Hashable {
  /// Non-nil only on the level-2 subagent push (nil on the parent element).
     var subagentContext: SubagentSessionContext?
 }
+
+/// Root `NavigationStack` path element. The path is always:
+/// `[.search?] + session targets` — `.search` is present while `AppModel.searchActive`
+/// (search page, optionally with a session pushed from a result on top of it).
+enum RootNavTarget: Hashable {
+    case search
+    case session(SessionNavTarget)
+}

@@ -14,13 +14,18 @@
  * 400 session-create/bad-request | 404 session-create/workspace-not-found
  * 502 session-create/failed (+hostCode from the host) | 503 session-create/host-unavailable
  *
- * Blank-reuse rule (approved, design §2.1): before minting, the
- * loopback session/list (lite rows) is scanned for a phone-visible blank session
- * in the same workspace (`blank === true && cwd === workspace.path`, not
- * archived, not a subagent child); the newest updatedAt wins and is returned
- * with `reused:true` so the host writes nothing. A list/transport failure
- * degrades to "no reusable blank" — creating must never be blocked by the
- * reuse optimization.
+ * Blank-reuse rule (approved, design §2.1; 0.4 host shape per DD-01): before
+ * minting, the loopback session/list (lite rows) is scanned for a phone-visible
+ * blank session in the same workspace (`blank === true`, not archived, not a
+ * subagent child) whose cwd equals the workspace directory; the newest
+ * updatedAt wins and is returned with `reused:true` so the host writes nothing.
+ * - 0.3 host: the workspace directory is `workspace.path` (non-empty string);
+ *   the scan is path-only, exactly as before.
+ * - 0.4 host: `workspace.path` is absent; the directory is
+ *   `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`
+ *   and candidates must also belong to `workspace.sessionIds`.
+ * A directory/ownership resolution, list or transport failure degrades to
+ * "no reusable blank" — creating must never be blocked by the reuse optimization.
  */
 
 import { LIST_LITE_HEADER } from './list-lite.js';
@@ -72,17 +77,22 @@ export function readWorkspaceRegistry(ctx) {
  * @param {{items?: Array<object|null>} | undefined} listResult parsed session/list value
  * @param {string} workspacePath exact cwd to match
  * @param {string[] | undefined} archivedSessionIds registry archive set
+ * @param {readonly string[] | undefined} [allowedSessionIds] when defined (0.4
+ *   host), only sessions accounted by this workspace are candidates; undefined
+ *   keeps the original 0.3 path-only rule.
  * @returns {string | undefined} newest matching blank sessionId, or undefined
  */
-export function selectReusableBlankSession(listResult, workspacePath, archivedSessionIds) {
+export function selectReusableBlankSession(listResult, workspacePath, archivedSessionIds, allowedSessionIds) {
   if (listResult === null || typeof listResult !== 'object' || !Array.isArray(listResult.items)) return undefined;
   const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : []);
+  const allowed = allowedSessionIds === undefined ? undefined : new Set(allowedSessionIds);
   let best;
   for (const item of listResult.items) {
     if (item === null || typeof item !== 'object') continue;
     if (item.blank !== true) continue;
     if (item.cwd !== workspacePath) continue;
     if (typeof item.sessionId !== 'string' || item.sessionId.length === 0) continue;
+    if (allowed !== undefined && !allowed.has(item.sessionId)) continue;
     if (archived.has(item.sessionId)) continue;
     if (item.origin === 'subagent' || typeof item.parentSessionId === 'string') continue;
     if (typeof item.updatedAt !== 'number') continue;
@@ -190,8 +200,37 @@ export async function applySessionCreate({ ctx, peer, workspaceId, loopbackOrigi
   }
   const workspacePath = workspace.path;
 
- // Reuse scan. Any failure here only skips reuse — it never blocks creation.
+ // Resolve the workspace directory and (0.4 only) the candidate ownership set.
+ // - 0.3 host: `workspace.path` is a non-empty string -> original path-only scan.
+ // - 0.4 host: no `workspace.path`; environments + sessionIds are the source of
+ //   truth. Any resolution failure only skips reuse (never blocks creation).
+  let reuseCwd;
+  let reuseSessionIds;
   if (typeof workspacePath === 'string' && workspacePath.length > 0) {
+    reuseCwd = workspacePath;
+  } else {
+    try {
+      const environments = registry.environments;
+      if (environments === undefined || environments === null || typeof environments.mainDirectory !== 'function') {
+        reuseScanNote = 'skipped:environments-unavailable';
+      } else if (!Array.isArray(workspace.sessionIds)) {
+        reuseScanNote = 'skipped:sessionIds-unavailable';
+      } else {
+        const mainDirectory = environments.mainDirectory(workspace.defaultEnvironmentId);
+        if (typeof mainDirectory !== 'string' || mainDirectory.length === 0) {
+          reuseScanNote = 'skipped:main-directory-unavailable';
+        } else {
+          reuseCwd = mainDirectory;
+          reuseSessionIds = workspace.sessionIds;
+        }
+      }
+    } catch (error) {
+      reuseScanNote = 'resolve-error:' + String(error?.message ?? error).slice(0, 120);
+    }
+  }
+
+ // Reuse scan. Any failure here only skips reuse — it never blocks creation.
+  if (reuseCwd !== undefined) {
     try {
       const listValue = await loopbackCall({
         origin: loopbackOrigin,
@@ -208,7 +247,7 @@ export async function applySessionCreate({ ctx, peer, workspaceId, loopbackOrigi
         timeoutMs: requestTimeoutMs,
         fetchImpl,
       });
-      const reusable = selectReusableBlankSession(listValue, workspacePath, registry.archivedSessionIds);
+      const reusable = selectReusableBlankSession(listValue, reuseCwd, registry.archivedSessionIds, reuseSessionIds);
       if (reusable !== undefined) {
         return { ok: true, status: 200, sessionId: reusable, reused: true };
       }

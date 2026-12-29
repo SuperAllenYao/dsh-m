@@ -20,25 +20,31 @@ struct RootView: View {
                 NavigationStack(path: navPath) {
                     WorkspaceListView()
                         .toolbar(.hidden, for: .navigationBar)
-                        .navigationDestination(for: SessionNavTarget.self) { target in
+                        .navigationDestination(for: RootNavTarget.self) { target in
+                            switch target {
+                            case .search:
+                                SessionSearchView(model: app.searchModel)
+                                    .toolbar(.hidden, for: .navigationBar)
+                            case .session(let sessionTarget):
  // P0：只有栈顶详情参与渲染/发布；被上层子会话覆盖的父页
  // 暂停派生更新（数据加载与订阅不暂停，见 setDetailCovered）。
-                            let isTopmost = app.sessionNavPath().last == target
-                            SessionDetailView(
-                                address: target.address,
-                                subagentContext: target.subagentContext
-                            )
-                            .environment(\.sessionDetailIsTopmost, isTopmost)
+                                let isTopmost = app.sessionNavPath().last == .session(sessionTarget)
+                                SessionDetailView(
+                                    address: sessionTarget.address,
+                                    subagentContext: sessionTarget.subagentContext
+                                )
+                                .environment(\.sessionDetailIsTopmost, isTopmost)
  // Identity must change between sessions (
  // device regression): when a deep link REPLACES the
  // top path element, the destination slot survives and
  // @StateObject would otherwise keep the previous
  // session's viewModel (title stayed on the old page).
-                            .id(target.address.sessionId)
-                            .toolbar(.hidden, for: .navigationBar)
+                                .id(sessionTarget.address.sessionId)
+                                .toolbar(.hidden, for: .navigationBar)
  // Re-enable Apple's own edge-swipe pop (bar hidden =>
  // UIKit gates its recognizer; see the file header).
-                            .background(SystemEdgePopBridge())
+                                .background(SystemEdgePopBridge())
+                            }
                         }
                 }
             }
@@ -120,7 +126,7 @@ struct RootView: View {
  /// The stack path is a pure function of `route` + `subagentRoute`; pops the
  /// user drives (system back) write back through `applySessionNavPath`.
  /// Pushes only ever originate in the model, so the two can never fight.
-    private var navPath: Binding<[SessionNavTarget]> {
+    private var navPath: Binding<[RootNavTarget]> {
         Binding(
             get: { app.sessionNavPath() },
  // P0：用户 pop 回写模型必须**瞬时无动画**（见 AppModel

@@ -75,8 +75,8 @@ final class WorkspaceViewModel: ObservableObject {
  /// M2b-2: same measurement as the time from view-model creation to the first
  /// non-empty cached list (target < 100 ms).
     private(set) var timeToFirstContentMilliseconds: Double = 0
- /// Workspace paths whose session list is collapsed (persisted by path).
-    @Published private var collapsedPaths: Set<String> = []
+ /// Workspace ids whose session list is collapsed (persisted by workspaceId).
+    @Published private var collapsedWorkspaceIds: Set<String> = []
  /// R2 (design 2.3): blank sessions minted through this phone's plus button.
  /// Only these blanks may show the new-session card - a blank the desktop
  /// created or focused never becomes visible here just because a draft exists.
@@ -367,7 +367,12 @@ final class WorkspaceViewModel: ObservableObject {
     @Published private(set) var prewarmMetricsValue: String?
  /// How many recent sessions to prewarm (env-tunable for the live bench; 0 = off).
     private let prewarmLimit: Int
+ /// Legacy key (read-only): older builds persisted collapse by directory path.
     static let collapsedPathsKey = "workspaceList.collapsedPaths"
+ /// DD-04: collapse preferences keyed by `WorkspaceGroup.workspaceId`.
+    static let collapsedWorkspaceIdsKey = "workspaceList.collapsedWorkspaceIds"
+ /// DD-04: one-time marker per profile scope; after it is set the legacy path key is ignored.
+    static let collapsedIdentityMigratedKey = "workspaceList.collapsedIdentityMigrated"
     static let phoneCreatedBlanksKey = "workspaceList.phoneCreatedBlanks"
 
     /// UserDefaults 分区键（DD-05 / BASIS-07）：有档案 → `<档案 uuid>.<旧键>`（与 `MacProfileStore.purgeUserData`
@@ -377,6 +382,9 @@ final class WorkspaceViewModel: ObservableObject {
         return profileId.uuidString + "." + base
     }
     /// 折叠 / 空白卡当前实际读写的键（按 `profileScope` 分区）。
+    var collapsedWorkspaceIdsDefaultsKey: String { Self.scopedDefaultsKey(Self.collapsedWorkspaceIdsKey, profileId: profileScope) }
+    var collapsedIdentityMigratedDefaultsKey: String { Self.scopedDefaultsKey(Self.collapsedIdentityMigratedKey, profileId: profileScope) }
+    /// 旧版折叠键（只读，用于一次性迁移与旧版回滚，绝不写入）。
     var collapsedPathsDefaultsKey: String { Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: profileScope) }
     var phoneCreatedBlanksDefaultsKey: String { Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: profileScope) }
 
@@ -389,7 +397,7 @@ final class WorkspaceViewModel: ObservableObject {
         self.cacheStore = cacheStore
         self.profileScope = profileId
         self.prewarmLimit = Self.prewarmLimitFromEnvironment()
-        collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: profileId)) ?? [])
+        collapsedWorkspaceIds = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedWorkspaceIdsKey, profileId: profileId)) ?? [])
         phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: profileId)) ?? [])
  // DEBUG-only E2E seam (same family as DSHM_E2E_RESET_CACHE): repeated
  // create-flow rounds leave drafted blank cards behind (product-correct
@@ -405,6 +413,7 @@ final class WorkspaceViewModel: ObservableObject {
         }
         #endif
         restoreCachedList()
+        migrateCollapsedIdentityIfNeeded()
     }
 
     // MARK: - 多 Mac：切换档案（DD-04 / DD-05；AC-03 / AC-06 / DEC-23）
@@ -434,8 +443,9 @@ final class WorkspaceViewModel: ObservableObject {
         let storeAlreadyBound = profileScope == nil && newScope != nil && newScope == CacheIO.currentProfileId()
         profileScope = newScope
         if storeAlreadyBound {
-            collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: newScope)) ?? [])
+            collapsedWorkspaceIds = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedWorkspaceIdsKey, profileId: newScope)) ?? [])
             phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: newScope)) ?? [])
+            migrateCollapsedIdentityIfNeeded()
             return
         }
         loadTask?.cancel()
@@ -470,7 +480,7 @@ final class WorkspaceViewModel: ObservableObject {
         groupsVersion += 1
         sessionsSnapshotVersion += 1
         isLoading = true
-        collapsedPaths = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedPathsKey, profileId: newScope)) ?? [])
+        collapsedWorkspaceIds = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.collapsedWorkspaceIdsKey, profileId: newScope)) ?? [])
         phoneCreatedBlanks = Set(defaults.stringArray(forKey: Self.scopedDefaultsKey(Self.phoneCreatedBlanksKey, profileId: newScope)) ?? [])
         phoneCreatedDraftPreviews = [:]
         blankDraftMissIds = []
@@ -480,6 +490,7 @@ final class WorkspaceViewModel: ObservableObject {
             cacheStore = SessionListCacheStore()
         }
         restoreCachedList()
+        migrateCollapsedIdentityIfNeeded()
         publishListState()
         guard let link else { return }
         if link.phase.isConnected {
@@ -1153,6 +1164,7 @@ final class WorkspaceViewModel: ObservableObject {
         closeOutPhoneCreatedBlanks(knownWorkspaceIds: knownIds, archivedBefore: archivedBefore)
         errorText = nil
         rebuildGroups()
+        migrateCollapsedIdentityIfNeeded()
  // task-1：桌面端新建会话时，follow 的 upsert 会先
  // 带来新 sessionId，而卡片要 join `session/list` 的元数据——快照里没有这
  // 一行时 rebuildGroups 会静默丢弃，列表永远不出现。发现未知 id 就补刷。
@@ -2124,19 +2136,77 @@ final class WorkspaceViewModel: ObservableObject {
         return path
     }
 
- // MARK: - Collapse state (persisted per workspace path)
+ // MARK: - Collapse state (persisted per workspaceId; legacy paths migrate once)
 
-    func isCollapsed(_ path: String) -> Bool {
-        collapsedPaths.contains(path)
+    /// DD-04: one-time migration of collapse preferences written by older builds
+    /// under `workspaceList.collapsedPaths` (directory path). The legacy key is
+    /// read-only here — never rewritten, so an older build can still roll back and
+    /// read its original preferences. Rules:
+    /// - prefer the cached render snapshot's `(workspaceId, path)` groups: a legacy
+    ///   path mapping to exactly one workspaceId migrates that id;
+    /// - when the cache has no candidate for a path, use the currently loaded groups
+    ///   only if that path is unique there;
+    /// - zero or multiple candidates are skipped (the workspace stays expanded): a
+    ///   path preference is never applied to every same-directory workspace;
+    /// - wait until workspace identities are known (cache groups restored or the
+    ///   first follow baseline applied) before consuming the one-time marker;
+    /// - verify the new key write before writing the marker, so a failed write is
+    ///   retried on the next launch and never loses the legacy preference.
+    private func migrateCollapsedIdentityIfNeeded() {
+        let markerKey = collapsedIdentityMigratedDefaultsKey
+        guard !defaults.bool(forKey: markerKey) else { return }
+        let legacyPaths = defaults.stringArray(forKey: collapsedPathsDefaultsKey) ?? []
+        guard !legacyPaths.isEmpty else { return }
+        // Workspace identities are not known yet (no cache restored, no baseline):
+        // leave the legacy key + marker untouched for the first baseline rebuild.
+        guard followState.baselineApplied || !groups.isEmpty else { return }
+
+        let cachedGroups = cacheStore.loadRenderSnapshot()?.payload.groups ?? []
+        var mapped: Set<String> = []
+        for path in legacyPaths {
+            let cachedCandidates = Set(
+                cachedGroups.filter { $0.path == path }.map(\.workspaceId)
+            )
+            if cachedCandidates.count == 1 {
+                if let workspaceId = cachedCandidates.first { mapped.insert(workspaceId) }
+                continue
+            }
+            if cachedCandidates.count > 1 { continue }
+            // Cache missing (or no candidate for this path): fall back to the
+            // currently loaded groups only when this path is unique there.
+            let loadedCandidates = Set(
+                groups.filter { $0.path == path }.map(\.workspaceId)
+            )
+            if loadedCandidates.count == 1, let workspaceId = loadedCandidates.first {
+                mapped.insert(workspaceId)
+            }
+        }
+
+        let merged = collapsedWorkspaceIds.union(mapped)
+        let sorted = merged.sorted()
+        defaults.set(sorted, forKey: collapsedWorkspaceIdsDefaultsKey)
+        // `UserDefaults.set` does not throw: read it back before marking the
+        // migration complete. A failed write keeps the old in-memory value and
+        // leaves the marker unset so the next launch retries.
+        let persisted = Set(defaults.stringArray(forKey: collapsedWorkspaceIdsDefaultsKey) ?? [])
+        guard persisted == merged else {
+            return
+        }
+        collapsedWorkspaceIds = merged
+        defaults.set(true, forKey: markerKey)
     }
 
-    func toggleCollapsed(_ path: String) {
-        if collapsedPaths.contains(path) {
-            collapsedPaths.remove(path)
+    func isCollapsed(_ workspaceId: String) -> Bool {
+        collapsedWorkspaceIds.contains(workspaceId)
+    }
+
+    func toggleCollapsed(_ workspaceId: String) {
+        if collapsedWorkspaceIds.contains(workspaceId) {
+            collapsedWorkspaceIds.remove(workspaceId)
         } else {
-            collapsedPaths.insert(path)
+            collapsedWorkspaceIds.insert(workspaceId)
         }
-        defaults.set(collapsedPaths.sorted(), forKey: collapsedPathsDefaultsKey)
+        defaults.set(collapsedWorkspaceIds.sorted(), forKey: collapsedWorkspaceIdsDefaultsKey)
     }
 
     func pendingApprovalCount(sessionId: String, link: LinkService) -> Int {
