@@ -31,7 +31,8 @@ enum PinCardAnchor: String, Equatable {
 /// 记法（设计 v4 §3）：`shift` = 新屏幕位置 − 旧屏幕位置；行渲染
 /// `offset(y: −shift × (1 − progress))`；`growth` = 置顶区高度增量（首次 74、
 /// 常规 56）；`sourceSlot` = 源行槽位高（实测卡高 + 12）；`restoredSlot` = 归位行
-/// 槽位高。行 id 用 sessionId，分组头用 `header:<path>`。
+/// 槽位高。行 id 用 sessionId，分组头用 `header:<workspaceId>`（分组身份是
+/// workspaceId，不是目录 path；同目录多工作区各自独立）。
 enum SessionPinFlightMath {
     /// DEC-07 既定时长（唯一权威：`Theme.Motion.pinDuration`，不得替换）。
     static let duration: TimeInterval = Theme.Motion.pinDuration
@@ -54,7 +55,7 @@ enum SessionPinFlightMath {
     static let defaultGroupHeaderHeight: CGFloat = 38
 
     /// 分组头行 id（与 `listGeometry.headerFrames` 同键）。
-    static func headerId(forPath path: String) -> String { "header:" + path }
+    static func headerId(forWorkspaceId workspaceId: String) -> String { "header:" + workspaceId }
 
     // MARK: 插入点 frame
 
@@ -264,7 +265,8 @@ enum SessionPinFlightMath {
     // MARK: 刷新段布局预测（DD-07）
 
     struct GroupLayout: Equatable {
-        var path: String
+        /// 分组身份键（`WorkspaceGroup.workspaceId`）；path 只用于显示。
+        var workspaceId: String
         var collapsed: Bool
         var sessionIds: [String]
     }
@@ -278,7 +280,7 @@ enum SessionPinFlightMath {
         var headerHeight: (String) -> CGFloat
     }
 
-    /// 新数据下每行卡片在内容坐标里的 minY：置顶行、分组头（`header:<path>`）、
+    /// 新数据下每行卡片在内容坐标里的 minY：置顶行、分组头（`header:<workspaceId>`）、
     /// 会话行。刷新段用它预测新屏幕位置（不采用变更后实测，DD-07）。
     static func predictedContentTops(_ input: LayoutInput) -> [String: CGFloat] {
         var tops: [String: CGFloat] = [:]
@@ -290,8 +292,8 @@ enum SessionPinFlightMath {
             y += pinnedAreaHeight(pinnedCount: input.pinnedIds.count)
         }
         for group in input.groups {
-            tops[headerId(forPath: group.path)] = y
-            y += input.headerHeight(group.path)
+            tops[headerId(forWorkspaceId: group.workspaceId)] = y
+            y += input.headerHeight(group.workspaceId)
             if !group.collapsed {
                 for id in group.sessionIds {
                     tops[id] = y + groupRowVerticalInset
@@ -553,7 +555,7 @@ struct PinMotionState {
     var mode: Mode
     var kind: Kind
     var segment: Int
-    /// 被驱动行的屏幕位移（新 − 旧）；键为 sessionId / `header:<path>`。
+    /// 被驱动行的屏幕位移（新 − 旧）；键为 sessionId / `header:<workspaceId>`。
     var shifts: [String: CGFloat]
     var startedAt: Date
     /// 动画时间轴（首个渲染帧起算；行/新置顶卡/幽灵卡共用）。

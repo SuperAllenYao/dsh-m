@@ -576,8 +576,13 @@ struct WorkspaceListView: View {
             }
             .padding(.top, Theme.Spacing.xs)
 
-            ScreenTitle(title: "工作区", subtitle: subtitle, subtitleInline: true)
-                .accessibilityIdentifier("workspace-title")
+            HStack(alignment: .center, spacing: 0) {
+                ScreenTitle(title: "工作区", subtitle: subtitle, subtitleInline: true)
+                    .accessibilityIdentifier("workspace-title")
+                // Session search entry (AC-11 / DD-15): only created when the current Mac's
+                // capacity probe says the search stream exists; stays on the title row.
+                WorkspaceSearchEntryButton(model: app.searchModel)
+            }
         }
         .padding(.bottom, Theme.Spacing.m)
     }
@@ -822,9 +827,9 @@ struct WorkspaceListView: View {
         let rows = visibleTransitionRows()
         // 吸顶分组头的屏幕位置由吸顶决定（变更前后都在视口顶部）：shift 必须为 0，
         // 不参与内容位移公式，否则 bottom 分支的残余 shift 会把它向上拉 85.7pt。
-        let stickyHeaderIds = Set(listGeometry.headerFrames.compactMap { path, rect in
+        let stickyHeaderIds = Set(listGeometry.headerFrames.compactMap { workspaceId, rect in
             rect.minY - listGeometry.scrollOffset <= 0.5
-                ? SessionPinFlightMath.headerId(forPath: path)
+                ? SessionPinFlightMath.headerId(forWorkspaceId: workspaceId)
                 : nil
         })
         let shifts = insertVisible
@@ -1134,8 +1139,8 @@ struct WorkspaceListView: View {
         for (id, rect) in listGeometry.groupRowFrames where !pinnedIds.contains(id) {
             add(id, rect, pinned: false)
         }
-        for (path, rect) in listGeometry.headerFrames {
-            add(SessionPinFlightMath.headerId(forPath: path), rect, pinned: false)
+        for (workspaceId, rect) in listGeometry.headerFrames {
+            add(SessionPinFlightMath.headerId(forWorkspaceId: workspaceId), rect, pinned: false)
         }
         return rows
     }
@@ -1147,16 +1152,16 @@ struct WorkspaceListView: View {
             pinnedIds: viewModel.pinnedSessions.map(\.sessionId),
             groups: viewModel.groups.map { group in
                 SessionPinFlightMath.GroupLayout(
-                    path: group.path,
-                    collapsed: viewModel.isCollapsed(group.path),
+                    workspaceId: group.workspaceId,
+                    collapsed: viewModel.isCollapsed(group.workspaceId),
                     sessionIds: group.sessions.map(\.sessionId)
                 )
             },
             rowSlot: { id in
                 listGeometry.rowHeights[id] ?? SessionPinFlightMath.defaultSessionRowSlot
             },
-            headerHeight: { path in
-                if let measured = listGeometry.headerHeights[path] { return measured }
+            headerHeight: { workspaceId in
+                if let measured = listGeometry.headerHeights[workspaceId] { return measured }
                 let fallback = listGeometry.lastHeaderHeight
                 return fallback > 0 ? fallback : SessionPinFlightMath.defaultGroupHeaderHeight
             }
@@ -1169,7 +1174,7 @@ struct WorkspaceListView: View {
         var order: [String: Int] = [:]
         var index = 0
         for group in viewModel.groups {
-            order[SessionPinFlightMath.headerId(forPath: group.path)] = index
+            order[SessionPinFlightMath.headerId(forWorkspaceId: group.workspaceId)] = index
             index += 1
             for session in group.sessions {
                 order[session.sessionId] = index
@@ -1340,8 +1345,8 @@ struct WorkspaceListView: View {
         for (id, rect) in listGeometry.pinnedRowFrames where pinnedIds.contains(id) {
             add(id, rect)
         }
-        for (path, rect) in listGeometry.headerFrames {
-            add(SessionPinFlightMath.headerId(forPath: path), rect)
+        for (workspaceId, rect) in listGeometry.headerFrames {
+            add(SessionPinFlightMath.headerId(forWorkspaceId: workspaceId), rect)
         }
         return result
     }
@@ -1539,8 +1544,8 @@ struct WorkspaceListView: View {
         if let rect = listGeometry.groupRowFrames[id] { return rect.minY }
         if let rect = listGeometry.pinnedRowFrames[id] { return rect.minY }
         if id.hasPrefix("header:") {
-            let path = String(id.dropFirst("header:".count))
-            return listGeometry.headerFrames[path]?.minY
+            let workspaceId = String(id.dropFirst("header:".count))
+            return listGeometry.headerFrames[workspaceId]?.minY
         }
         return nil
     }
@@ -2093,8 +2098,8 @@ struct WorkspaceListView: View {
                 for (id, rect) in geometry.pinnedRowFrames where pinnedIds.contains(id) {
                     snapshot.rowFrames[id] = rect
                 }
-                for (path, rect) in geometry.headerFrames {
-                    snapshot.rowFrames[SessionPinFlightMath.headerId(forPath: path)] = rect
+                for (workspaceId, rect) in geometry.headerFrames {
+                    snapshot.rowFrames[SessionPinFlightMath.headerId(forWorkspaceId: workspaceId)] = rect
                 }
                 snapshot.pinnedIds = model.pinnedSessions.map(\.sessionId)
                 snapshot.rowShift = geometry.rowShift
@@ -2236,7 +2241,7 @@ struct WorkspaceListView: View {
     }
 
     private func workspaceSection(_ group: WorkspaceViewModel.WorkspaceGroup, index: Int) -> some View {
-        let collapsed = viewModel.isCollapsed(group.path)
+        let collapsed = viewModel.isCollapsed(group.workspaceId)
         return Section {
             if !collapsed {
                 ForEach(Array(group.sessions.enumerated()), id: \.element.id) { _, session in
@@ -2257,7 +2262,7 @@ struct WorkspaceListView: View {
     private func groupHeader(_ group: WorkspaceViewModel.WorkspaceGroup, index: Int, collapsed: Bool) -> some View {
         Button {
                 withAnimation(Theme.Motion.quick) {
-                    viewModel.toggleCollapsed(group.path)
+                    viewModel.toggleCollapsed(group.workspaceId)
                 }
             } label: {
                 HStack(alignment: .center, spacing: Theme.Spacing.xs) {
@@ -2336,21 +2341,21 @@ struct WorkspaceListView: View {
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .named(Self.listCoordinateSpace))
             } action: { rect in
-                listGeometry.headerFrames[group.path] = rect
-                listGeometry.headerHeights[group.path] = rect.height
+                listGeometry.headerFrames[group.workspaceId] = rect
+                listGeometry.headerHeights[group.workspaceId] = rect.height
                 listGeometry.lastHeaderHeight = rect.height
                 // DD-04：锚点若是分组头，同样用首个几何回调校验 growth 预测。
                 noteRowGeometry(
-                    rowId: SessionPinFlightMath.headerId(forPath: group.path),
+                    rowId: SessionPinFlightMath.headerId(forWorkspaceId: group.workspaceId),
                     contentMinY: rect.minY
                 )
             }
             // DD-01：分组头也参与让位（与分组行同一条公式）。
             .modifier(
                 PinRowOffsetModifier(
-                    rowId: SessionPinFlightMath.headerId(forPath: group.path),
+                    rowId: SessionPinFlightMath.headerId(forWorkspaceId: group.workspaceId),
                     motion: pinMotion,
-                    record: probeRowShiftRecorder(SessionPinFlightMath.headerId(forPath: group.path))
+                    record: probeRowShiftRecorder(SessionPinFlightMath.headerId(forWorkspaceId: group.workspaceId))
                 )
             )
     }
@@ -2718,7 +2723,7 @@ struct WorkspaceListView: View {
     private func autoDemoPinEdge() async {
         await autoDemoPreparePinned(2)
         try? await Task.sleep(nanoseconds: 700_000_000)
-        guard let group = viewModel.groups.first(where: { !viewModel.isCollapsed($0.path) && !$0.sessions.isEmpty }),
+        guard let group = viewModel.groups.first(where: { !viewModel.isCollapsed($0.workspaceId) && !$0.sessions.isEmpty }),
               let target = group.sessions.first,
               let frame = listGeometry.groupRowFrames[target.sessionId] else {
             autoDemoLog("pin-edge aborted: no first group session")
@@ -3172,11 +3177,11 @@ struct WorkspaceListView: View {
         #if DEBUG
         PinFlightProbe.shared?.click(
             action: "collapse",
-            sessionId: group.path,
+            sessionId: group.workspaceId,
             groupsVersion: viewModel.groupsVersion
         )
         #endif
-        withAnimation(Theme.Motion.quick) { viewModel.toggleCollapsed(group.path) }
+        withAnimation(Theme.Motion.quick) { viewModel.toggleCollapsed(group.workspaceId) }
         try? await Task.sleep(nanoseconds: 900_000_000)
         #if DEBUG
         PinFlightProbe.shared?.settle(action: "collapse", reason: "finished")
@@ -3487,7 +3492,7 @@ final class SessionListGeometry {
     var pinnedRowFrames: [String: CGRect] = [:]
     /// 视口高度（屏幕坐标，pt）；DD-03 插入点判定与 AC-09 可见行筛选用。
     var viewportHeight: CGFloat = 0
-    /// 分组头几何（path → 内容坐标 frame）。
+    /// 分组头几何（workspaceId → 内容坐标 frame）。
     var headerFrames: [String: CGRect] = [:]
     var visibleRowIds: Set<String> = []
     var visiblePinnedRowIds: Set<String> = []
@@ -3495,7 +3500,7 @@ final class SessionListGeometry {
     var rowHeights: [String: CGFloat] = [:]
     /// 置顶行槽位高（44 + 12 = 56），与分组行槽位分开缓存（同一会话可能跨区移动）。
     var pinnedRowHeights: [String: CGFloat] = [:]
-    /// 分组 path → 分组头高（槽位高 = 实测头高）。DD-07 布局预测用。
+    /// 分组 workspaceId → 分组头高（槽位高 = 实测头高）。DD-07 布局预测用。
     var headerHeights: [String: CGFloat] = [:]
     /// 最近一次实测的分组头高（新分组无缓存时的兜底）。
     var lastHeaderHeight: CGFloat = 0
