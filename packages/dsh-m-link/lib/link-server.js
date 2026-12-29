@@ -94,7 +94,7 @@ import { detectListLiteRequest, isSessionListEndpoint, LIST_LITE_HEADER, trimSes
 import { buildProjectedPage } from './proj-encode.js';
 
 const PLUGIN_NAME = 'dsh-m-link';
-const PLUGIN_VERSION = '2.32.1';
+const PLUGIN_VERSION = '2.33.0';
 const MUX_PATH = '/api/remote.mux';
 
 /**
